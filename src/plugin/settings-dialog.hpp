@@ -36,7 +36,9 @@ private:
 	QComboBox *gatePolicy_ = nullptr;
 	QComboBox *failSafe_ = nullptr;
 	QSpinBox *maxHold_ = nullptr;
-	QCheckBox *autoRefill_ = nullptr;
+	QComboBox *refillMode_ = nullptr;
+	QSpinBox *refillChunk_ = nullptr;
+	QSpinBox *refillInterval_ = nullptr;
 	QSpinBox *ramLimit_ = nullptr;
 	QLineEdit *spillDir_ = nullptr;
 	QSpinBox *maxBuffer_ = nullptr;

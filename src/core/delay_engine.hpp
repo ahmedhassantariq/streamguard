@@ -45,6 +45,14 @@ enum class OverflowPolicy : std::uint8_t {
 	DropOldest, // discard the oldest GOP(s) unaired (viewers see a skip)
 };
 
+// How the delay used up by cuts is won back (filler: a held frame + silence).
+enum class RefillMode : std::uint8_t {
+	Manual,  // only when asked (refill())
+	AtCut,   // hold the picture where the content was removed, for as long
+	         // as was removed: the delay never shrinks
+	Gradual, // short holds spread out over time until the delay is back
+};
+
 const char *toString(GatePolicy p);
 const char *toString(FailSafe f);
 
@@ -68,6 +76,10 @@ struct EngineConfig {
 	std::string spillDir;
 	std::size_t maxBufferBytes = 0;            // 0 = unlimited
 	OverflowPolicy overflow = OverflowPolicy::StopOutput;
+
+	RefillMode refillMode = RefillMode::Manual;
+	Micros refillChunk = 500 * kMillisecond;   // Gradual: length of each hold
+	Micros refillInterval = 5 * kSecond;       // Gradual: time between holds
 
 	static constexpr Micros kMinDelay = 5 * kSecond;
 	static constexpr Micros kMaxDelay = 120 * kSecond;
@@ -133,6 +145,7 @@ struct EngineSnapshot {
 	Micros delay = 0;
 	Micros effectiveDelay = 0; // delay - removed + inserted + held
 	Micros heldExtra = 0;      // delay added by holds
+	Micros refillPending = 0;  // automatic filler scheduled but not aired yet
 	std::optional<Micros> liveEdge;    // newest captured pts
 	std::optional<Micros> oldest;      // oldest buffered pts
 	std::optional<Micros> onAir;       // input pts of the last packet sent/dropped
@@ -289,6 +302,8 @@ private:
 	void generateFiller(const Edit &ins);
 	void maybeGenerateFiller(const Packet &p);
 	void enforceOverflow();
+	void autoRefill(Micros now);
+	std::optional<KeyPoint> freeKeyframe(Micros from) const; // editable, outside cuts/gates
 
 	mutable std::mutex mu_;
 	const Clock &clock_;
@@ -303,6 +318,9 @@ private:
 	std::map<CutId, Gate> gates_;
 	std::map<CutId, Replace> replace_;
 	std::set<CutId> filled_;          // inserts whose filler is queued
+	std::map<CutId, CutId> autoForCut_; // automatic insert -> the cut it refills
+	std::set<CutId> noRefillCuts_;    // cuts whose end aired before a refill fit
+	Micros lastAutoRefill_ = kNegInf;
 	std::deque<Packet> filler_;       // output-timeline packets awaiting air
 	FillerProvider filler_provider_;
 	CutId nextGateId_ = 1ull << 40;   // distinct from edit ids

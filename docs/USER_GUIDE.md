@@ -48,10 +48,21 @@ key in *Settings → Hotkeys* ("StreamGuard: emergency cut").
 ### Delay and refill
 
 Every cut uses up its own length of delay: cut 5 s from a 30 s delay and the
-effective delay is 25 s (shown at the top). **Refill delay** buys it back.
-Viewers see your picture held, with silence, for the same length of time.
-Turn on *Settings → Moderation → Refill automatically* to do this after every
-cut.
+effective delay is 25 s (shown at the top). StreamGuard wins it back for you.
+Without re-encoding, the only way to add time is to show viewers something
+extra, so it holds the last picture with silence. Choose how in
+*Settings → Moderation → Win back delay after cuts*:
+
+- **Gradually, with short pauses** (default): 0.5 s pauses every 5 s until
+  the delay is back. They look like brief buffering. Both numbers can be
+  changed.
+- **Pause where the cut was**: viewers see a pause instead of a jump, and the
+  delay never shrinks.
+- **Only when I click Refill delay**: you decide when, with the **Refill
+  delay** button or its hotkey.
+
+Automatic refills aren't in the undo history. Undo a cut before it airs and
+its pause is withdrawn too.
 
 ## Flags and keyword rules
 
@@ -119,6 +130,7 @@ Most settings apply to the next stream you start.
 | Symptom | What to do |
 |---|---|
 | Plugin manager shows *streamguard* with an error, and the log says `LoadLibrary failed for '...streamguard.dll': The specified module could not be found` | The plugin was built for a different OBS release (each OBS release bundles its own FFmpeg). Install the StreamGuard release built for your OBS version. 0.2.1 and later target OBS 33. |
+| Go Live seems to do nothing / the stream stops after a minute | The server can't be reached. StreamGuard keeps buffering and retries every 2 s; the dock lists the destination as "reconnecting" with the reason, and after 60 s it stops and says why. |
 | "No stream service is configured" | Set a service and key in *Settings → Stream*, or add an extra destination. |
 | "Stop the regular OBS stream first" | OBS's own stream is running. Stop it; StreamGuard sends to the same place. |
 | "Could not create the encoders" | The chosen encoder isn't available (for example NVENC without an NVIDIA GPU). Pick another under *Settings → Stream*. |

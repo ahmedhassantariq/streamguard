@@ -24,9 +24,9 @@ what is still open.
   - **Bleep** (B): replaces the selected audio with a 1 kHz tone.
   - **Freeze** (F): holds an already-aired picture over the selected GOPs.
   - **PANIC**: cuts the last N seconds (10 s by default).
-  - **Refill delay**: cuts use up delay; this restores it by holding the
-    picture (with silence) for as long as was cut. It can also run
-    automatically after every cut.
+  - **Delay refill**: cuts use up delay. StreamGuard wins it back
+    automatically with short pauses (a held picture with silence), by
+    pausing where the cut was, or when you click **Refill delay**.
 - **Flags and approvals.** Rules or the speech recogniser raise flags. A flag
   either acts immediately (cut / mute / bleep) or waits for review. Reviewed
   content is held by the scheduler, never sent as is. The dock shows a

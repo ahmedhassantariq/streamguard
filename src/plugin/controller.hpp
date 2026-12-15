@@ -30,7 +30,10 @@ struct PluginSettings {
 	int gatePolicy = static_cast<int>(GatePolicy::Cut);   // unanswered flags
 	int failSafe = static_cast<int>(FailSafe::Drop);      // late processing
 	int maxHoldSeconds = 10;
-	bool autoRefill = false; // restore the delay automatically after cuts
+	// Winning back the delay cuts use up (see RefillMode).
+	int refillMode = static_cast<int>(RefillMode::Gradual);
+	int refillChunkMs = 500;     // Gradual: length of each hold
+	int refillIntervalSec = 5;   // Gradual: time between holds
 
 	// Memory.
 	int ramLimitMB = 0;      // 0: RAM only
@@ -95,6 +98,8 @@ public:
 	std::vector<SinkStatus> destinations() const;
 	std::string asrStatus() const;
 	StreamMedia media() const;
+	// Why the last stream stopped, if it stopped on its own ("" otherwise).
+	std::string stopReason() const;
 
 private:
 	Controller();
@@ -102,6 +107,7 @@ private:
 	void releaseOutput();
 	void workerLoop();
 	static void onSave(obs_data_t *data, bool saving, void *param);
+	static void onOutputStop(void *param, calldata_t *cd);
 
 	SteadyClock clock_;
 	DelayEngine engine_;
@@ -123,6 +129,7 @@ private:
 	mutable std::mutex statusMu_;
 	OutputPump *pump_ = nullptr;
 	StreamMedia media_;
+	std::string stopReason_;
 
 	std::vector<obs_hotkey_id> hotkeys_;
 };

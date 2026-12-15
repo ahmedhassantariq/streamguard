@@ -204,6 +204,12 @@ void ModerationDock::refresh()
 	if (!live) {
 		status_->setText(T("StreamGuard.Status.Offline"));
 		destinations_->clear();
+		// Say why a stream ended by itself (e.g. the server was unreachable).
+		const std::string reason = c.stopReason();
+		if (!reason.empty() && reason != lastStopReason_) {
+			lastStopReason_ = reason;
+			message_->setText("<b style='color:#ff6060'>" + QString::fromStdString(reason).toHtmlEscaped() + "</b>");
+		}
 	} else {
 		const double mb = static_cast<double>(s.bufferedBytes) / (1024.0 * 1024.0);
 		QString text = QString("<b style='color:#ff5050'>&#9679; %1</b> &nbsp; %2 %3 &nbsp;|&nbsp; %4 %5 &nbsp;|&nbsp; %6 MB")
@@ -213,6 +219,13 @@ void ModerationDock::refresh()
 				       .arg(T("StreamGuard.Status.Effective"))
 				       .arg(seconds(s.effectiveDelay))
 				       .arg(mb, 0, 'f', 1);
+		if (s.effectiveDelay < s.delay) {
+			const PluginSettings ps = c.settings();
+			text += " &nbsp;<span style='color:#80c0ff'>" +
+				(ps.refillMode == static_cast<int>(RefillMode::Manual) ? T("StreamGuard.Status.RefillManual")
+											: T("StreamGuard.Status.Refilling")) +
+				"</span>";
+		}
 		if (s.diskBytes)
 			text += QString(" (%1 MB %2)").arg(static_cast<double>(s.diskBytes) / (1024.0 * 1024.0), 0, 'f', 1).arg(T("StreamGuard.Status.OnDisk"));
 		if (s.holding)
@@ -236,8 +249,12 @@ void ModerationDock::refresh()
 			lines << line;
 		}
 		const std::string asr = c.asrStatus();
-		if (!asr.empty())
+		if (!asr.empty()) {
 			lines << T("StreamGuard.Asr.Label") + ": " + QString::fromStdString(asr);
+			// Words are recognised ~5-7 s after they're spoken.
+			if (s.delay < 10 * kSecond)
+				lines << "<b style='color:#ffc000'>" + T("StreamGuard.Asr.DelayTooShort") + "</b>";
+		}
 		destinations_->setText(lines.join("<br>"));
 	}
 	refreshFlags(s);
@@ -345,6 +362,7 @@ void ModerationDock::toggleLive()
 			message_->setText(QString::fromStdString(err));
 		else
 			message_->setText(T("StreamGuard.Msg.Started"));
+		lastStopReason_.clear();
 		const std::string rulesErr = c.rulesError();
 		if (!rulesErr.empty())
 			message_->setText(message_->text() + " " + T("StreamGuard.Msg.RulesError") + " " +

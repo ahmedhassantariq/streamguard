@@ -35,6 +35,8 @@ public:
 
 	// True if this build includes whisper.cpp.
 	static bool available();
+	// Where whisper's own warnings and errors go (default: stderr).
+	static void setLogger(std::function<void(const char *)> log);
 
 	bool start(const TranscriberConfig &cfg, int sampleRate, int channels, std::vector<std::uint8_t> aacConfig,
 		   WordsCallback onWords, std::string &error);

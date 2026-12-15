@@ -92,6 +92,8 @@ void DelayEngine::reset(EngineConfig cfg)
 	replace_.clear();
 	filled_.clear();
 	filler_.clear();
+	autoForCut_.clear();
+	lastAutoRefill_ = kNegInf;
 	anchored_ = false;
 	anchorWall_ = anchorTs_ = 0;
 	consumedVideoDts_ = consumedAudioPts_ = consumedPts_ = kNegInf;
@@ -310,6 +312,7 @@ std::vector<Packet> DelayEngine::poll()
 		if (k && k->pts > g.range.start.pts)
 			g.range.end = *k;
 	}
+	autoRefill(now);
 	// Inserts that can no longer be undone get their filler now, well
 	// before it is due.
 	for (const Edit &ins : std::vector<Edit>(inserts_))
@@ -751,6 +754,102 @@ EditResult DelayEngine::addReplace(TimeRange range, std::uint8_t tracks, std::st
 	return addReplaceLocked(range, tracks, std::move(effect));
 }
 
+std::optional<KeyPoint> DelayEngine::freeKeyframe(Micros from) const
+{
+	auto inside = [](const KeyPoint &k, const KeyPoint &s, const std::optional<KeyPoint> &e) {
+		return k.pts >= s.pts && (!e || k.pts < e->pts);
+	};
+	for (const KeyPoint &k : buffer_.keyframes()) {
+		if (k.pts < from || !editable(k))
+			continue;
+		// The stream's very first keyframe has no aired picture to hold.
+		if (consumedVideoDts_ == kNegInf && k == buffer_.keyframes().front())
+			continue;
+		bool blocked = false;
+		for (const Interval &iv : intervals_)
+			blocked = blocked || inside(k, iv.start, iv.end);
+		for (const auto &[id, g] : gates_)
+			blocked = blocked || inside(k, g.range.start, g.range.end);
+		if (!blocked)
+			return k;
+	}
+	return std::nullopt;
+}
+
+void DelayEngine::autoRefill(Micros now)
+{
+	if (cfg_.refillMode == RefillMode::Manual)
+		return;
+	bool changed = false;
+	// A cut that was undone (or removed) before air takes its refill with it.
+	for (auto it = autoForCut_.begin(); it != autoForCut_.end();) {
+		const Edit *ins = edits_.find(it->first);
+		const Edit *cut = edits_.find(it->second);
+		if (!ins) {
+			it = autoForCut_.erase(it);
+			continue;
+		}
+		if (cut && !edits_.isActive(cut->id) && !filled_.count(ins->id) && editable(ins->start)) {
+			edits_.removeSilent(ins->id);
+			changed = true;
+			it = autoForCut_.erase(it);
+			continue;
+		}
+		++it;
+	}
+	if (changed)
+		refreshIntervals();
+
+	const Micros frame = sawAudio_ ? cfg_.audioFrameDuration : 1;
+	auto rounded = [frame](Micros d) { return (d + frame - 1) / frame * frame; };
+	auto deficit = [this] { return cfg_.delay - effectiveDelayLocked(); };
+	auto insertAt = [&](const KeyPoint &k, Micros len, CutId forCut) {
+		Edit e;
+		e.kind = EditKind::Insert;
+		e.start = k;
+		e.end = k;
+		e.requested = {k.pts, k.pts};
+		e.insertLength = len;
+		const CutId id = edits_.addSilent(e);
+		if (forCut)
+			autoForCut_[id] = forCut;
+		refreshIntervals();
+	};
+
+	if (cfg_.refillMode == RefillMode::AtCut) {
+		// Hold the picture exactly where content was removed, for as long
+		// as was removed (what is not yet compensated, within the deficit).
+		for (const Interval &iv : std::vector<Interval>(intervals_)) {
+			if (!iv.end || deficit() < frame / 2)
+				continue;
+			Micros done = 0;
+			for (const auto &[insId, cutId] : autoForCut_)
+				if (std::find(iv.ids.begin(), iv.ids.end(), cutId) != iv.ids.end())
+					if (const Edit *ins = edits_.find(insId))
+						done += ins->insertLength;
+			const Micros need = std::min(iv.length() - done, deficit());
+			if (need < frame / 2)
+				continue;
+			std::optional<KeyPoint> at;
+			if (editable(*iv.end))
+				at = *iv.end;
+			else
+				at = freeKeyframe(kNegInf); // the seam is too close to air
+			if (at)
+				insertAt(*at, rounded(need), iv.ids.front());
+		}
+		return;
+	}
+
+	// Gradual: one short hold per interval until the delay is back.
+	if (deficit() < frame / 2 || now - lastAutoRefill_ < cfg_.refillInterval)
+		return;
+	if (auto at = freeKeyframe(kNegInf)) {
+		insertAt(*at, rounded(std::min(cfg_.refillChunk, deficit())), 0);
+		lastAutoRefill_ = now;
+	}
+}
+
 EditResult DelayEngine::refill(std::optional<Micros> duration)
 {
 	std::lock_guard lk(mu_);
@@ -768,26 +867,7 @@ EditResult DelayEngine::refill(std::optional<Micros> duration)
 		d = (d + f - 1) / f * f;
 	}
 
-	auto inside = [](const KeyPoint &k, const KeyPoint &s, const std::optional<KeyPoint> &e) {
-		return k.pts >= s.pts && (!e || k.pts < e->pts);
-	};
-	std::optional<KeyPoint> at;
-	for (const KeyPoint &k : buffer_.keyframes()) {
-		if (!editable(k))
-			continue;
-		// The stream's very first keyframe has no aired picture to hold.
-		if (consumedVideoDts_ == kNegInf && k == buffer_.keyframes().front())
-			continue;
-		bool blocked = false;
-		for (const Interval &iv : intervals_)
-			blocked = blocked || inside(k, iv.start, iv.end);
-		for (const auto &[id, g] : gates_)
-			blocked = blocked || inside(k, g.range.start, g.range.end);
-		if (!blocked) {
-			at = k;
-			break;
-		}
-	}
+	std::optional<KeyPoint> at = freeKeyframe(kNegInf);
 	if (!at) {
 		EditResult r{EditStatus::NothingToDo};
 		r.detail = "no free keyframe in the buffer yet";
@@ -1069,6 +1149,8 @@ EngineSnapshot DelayEngine::snapshot() const
 	s.delay = cfg_.delay;
 	s.effectiveDelay = effectiveDelayLocked();
 	s.heldExtra = heldExtra_;
+	for (const Edit &ins : inserts_)
+		s.refillPending += ins.insertLength;
 	s.liveEdge = buffer_.liveEdge();
 	s.oldest = buffer_.oldest();
 	if (consumedPts_ != kNegInf)

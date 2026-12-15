@@ -108,9 +108,25 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	failSafe_->setCurrentIndex(failSafe_->findData(s.failSafe));
 	mf->addRow(T("StreamGuard.Settings.FailSafe"), failSafe_);
 	mf->addRow(T("StreamGuard.Settings.MaxHold"), maxHold_ = spin(mod, 0, 60, s.maxHoldSeconds, " s"));
-	autoRefill_ = new QCheckBox(T("StreamGuard.Settings.AutoRefillHint"), mod);
-	autoRefill_->setChecked(s.autoRefill);
-	mf->addRow(T("StreamGuard.Settings.AutoRefill"), autoRefill_);
+	refillMode_ = new QComboBox(mod);
+	refillMode_->addItem(T("StreamGuard.Refill.Gradual"), static_cast<int>(RefillMode::Gradual));
+	refillMode_->addItem(T("StreamGuard.Refill.AtCut"), static_cast<int>(RefillMode::AtCut));
+	refillMode_->addItem(T("StreamGuard.Refill.Manual"), static_cast<int>(RefillMode::Manual));
+	refillMode_->setCurrentIndex(std::max(0, refillMode_->findData(s.refillMode)));
+	refillMode_->setToolTip(T("StreamGuard.Refill.Tip"));
+	mf->addRow(T("StreamGuard.Settings.Refill"), refillMode_);
+	refillChunk_ = spin(mod, 100, 5000, s.refillChunkMs, " ms");
+	refillChunk_->setSingleStep(100);
+	mf->addRow(T("StreamGuard.Settings.RefillChunk"), refillChunk_);
+	refillInterval_ = spin(mod, 1, 120, s.refillIntervalSec, " s");
+	mf->addRow(T("StreamGuard.Settings.RefillInterval"), refillInterval_);
+	auto gradualOnly = [this] {
+		const bool g = refillMode_->currentData().toInt() == static_cast<int>(RefillMode::Gradual);
+		refillChunk_->setEnabled(g);
+		refillInterval_->setEnabled(g);
+	};
+	connect(refillMode_, &QComboBox::currentIndexChanged, this, gradualOnly);
+	gradualOnly();
 	tabs->addTab(mod, T("StreamGuard.Settings.TabModeration"));
 
 	// --- Keywords -----------------------------------------------------------
@@ -227,7 +243,9 @@ void SettingsDialog::accept()
 	s.gatePolicy = gatePolicy_->currentData().toInt();
 	s.failSafe = failSafe_->currentData().toInt();
 	s.maxHoldSeconds = maxHold_->value();
-	s.autoRefill = autoRefill_->isChecked();
+	s.refillMode = refillMode_->currentData().toInt();
+	s.refillChunkMs = refillChunk_->value();
+	s.refillIntervalSec = refillInterval_->value();
 	s.ramLimitMB = ramLimit_->value();
 	s.spillDir = spillDir_->text().trimmed().toStdString();
 	s.maxBufferMB = maxBuffer_->value();

@@ -51,6 +51,27 @@ whisper_alignment_heads_preset alignmentPreset(std::string path)
 #endif
 } // namespace
 
+namespace {
+std::function<void(const char *)> &logger()
+{
+	static std::function<void(const char *)> l;
+	return l;
+}
+} // namespace
+
+void Transcriber::setLogger(std::function<void(const char *)> log)
+{
+	logger() = std::move(log);
+#ifdef STREAMGUARD_HAVE_WHISPER
+	whisper_log_set(
+		[](enum ggml_log_level level, const char *text, void *) {
+			if (level >= GGML_LOG_LEVEL_WARN && logger())
+				logger()(text);
+		},
+		nullptr);
+#endif
+}
+
 bool Transcriber::available()
 {
 #ifdef STREAMGUARD_HAVE_WHISPER
@@ -108,7 +129,9 @@ bool Transcriber::start(const TranscriberConfig &cfg, int sampleRate, int channe
 	{
 		std::lock_guard lk(mu_);
 		queue_.clear();
-		status_ = "listening";
+		const std::string model = cfg.modelPath.substr(cfg.modelPath.find_last_of("/\\") + 1);
+		status_ = "listening (" + model + ", " + (cfg.language.empty() ? "en" : cfg.language) +
+			  (cp.dtw_token_timestamps ? ", precise word timing)" : ", approximate word timing)");
 	}
 	running_ = true;
 	thread_ = std::thread(&Transcriber::run, this);

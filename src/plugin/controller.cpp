@@ -160,7 +160,11 @@ void Controller::loadSettings()
 		s.gatePolicy = i("gate_policy", s.gatePolicy);
 		s.failSafe = i("fail_safe", s.failSafe);
 		s.maxHoldSeconds = i("max_hold_seconds", s.maxHoldSeconds);
-		s.autoRefill = b("auto_refill", s.autoRefill);
+		// v0.2.0 had an on/off switch; on meant "refill after each cut".
+		const int legacy = b("auto_refill", false) ? static_cast<int>(RefillMode::AtCut) : s.refillMode;
+		s.refillMode = i("refill_mode", legacy);
+		s.refillChunkMs = i("refill_chunk_ms", s.refillChunkMs);
+		s.refillIntervalSec = i("refill_interval_sec", s.refillIntervalSec);
 		s.ramLimitMB = i("ram_limit_mb", s.ramLimitMB);
 		s.spillDir = str("spill_dir", s.spillDir);
 		s.maxBufferMB = i("max_buffer_mb", s.maxBufferMB);
@@ -202,7 +206,9 @@ void Controller::saveSettings()
 	obs_data_set_int(d, "gate_policy", s.gatePolicy);
 	obs_data_set_int(d, "fail_safe", s.failSafe);
 	obs_data_set_int(d, "max_hold_seconds", s.maxHoldSeconds);
-	obs_data_set_bool(d, "auto_refill", s.autoRefill);
+	obs_data_set_int(d, "refill_mode", s.refillMode);
+	obs_data_set_int(d, "refill_chunk_ms", s.refillChunkMs);
+	obs_data_set_int(d, "refill_interval_sec", s.refillIntervalSec);
 	obs_data_set_int(d, "ram_limit_mb", s.ramLimitMB);
 	obs_data_set_string(d, "spill_dir", s.spillDir.c_str());
 	obs_data_set_int(d, "max_buffer_mb", s.maxBufferMB);
@@ -264,9 +270,36 @@ std::string Controller::lastError() const
 	return e ? e : "";
 }
 
+void Controller::onOutputStop(void *param, calldata_t *cd)
+{
+	auto *self = static_cast<Controller *>(param);
+	const long long code = calldata_int(cd, "code");
+	auto *out = static_cast<obs_output_t *>(calldata_ptr(cd, "output"));
+	std::string reason;
+	switch (code) {
+	case OBS_OUTPUT_SUCCESS: break; // stopped on purpose
+	case OBS_OUTPUT_CONNECT_FAILED: reason = obs_module_text("StreamGuard.Stop.ConnectFailed"); break;
+	case OBS_OUTPUT_DISCONNECTED: reason = obs_module_text("StreamGuard.Stop.Disconnected"); break;
+	case OBS_OUTPUT_ENCODE_ERROR: reason = obs_module_text("StreamGuard.Stop.Encoder"); break;
+	default: reason = obs_module_text("StreamGuard.Stop.Error"); break;
+	}
+	const char *detail = out ? obs_output_get_last_error(out) : nullptr;
+	if (!reason.empty() && detail && *detail)
+		reason += std::string(" (") + detail + ")";
+	std::lock_guard lk(self->statusMu_);
+	self->stopReason_ = reason;
+}
+
+std::string Controller::stopReason() const
+{
+	std::lock_guard lk(statusMu_);
+	return stopReason_;
+}
+
 void Controller::releaseOutput()
 {
 	if (output_) {
+		signal_handler_disconnect(obs_output_get_signal_handler(output_), "stop", &Controller::onOutputStop, this);
 		obs_output_release(output_);
 		output_ = nullptr;
 	}
@@ -345,6 +378,11 @@ bool Controller::start(std::string &error)
 		releaseOutput();
 		return false;
 	}
+	signal_handler_connect(obs_output_get_signal_handler(output_), "stop", &Controller::onOutputStop, this);
+	{
+		std::lock_guard lk(statusMu_);
+		stopReason_.clear();
+	}
 	obs_output_set_video_encoder(output_, videoEncoder_);
 	obs_output_set_audio_encoder(output_, audioEncoder_, 0);
 
@@ -415,6 +453,9 @@ EngineConfig Controller::engineConfig(const StreamMedia &m) const
 	}
 	c.maxBufferBytes = static_cast<std::size_t>(std::max(0, s.maxBufferMB)) << 20;
 	c.overflow = static_cast<OverflowPolicy>(std::clamp(s.overflowPolicy, 0, 1));
+	c.refillMode = static_cast<RefillMode>(std::clamp(s.refillMode, 0, 2));
+	c.refillChunk = static_cast<Micros>(std::clamp(s.refillChunkMs, 100, 5000)) * kMillisecond;
+	c.refillInterval = static_cast<Micros>(std::clamp(s.refillIntervalSec, 1, 120)) * kSecond;
 	return c;
 }
 
@@ -452,8 +493,12 @@ void Controller::streamStarting(const StreamMedia &m)
 				     toString(r.status));
 			}
 		};
+		Transcriber::setLogger([](const char *text) { blog(LOG_WARNING, "[StreamGuard] whisper: %s", text); });
 		if (!transcriber_.start(tc, m.audio.sampleRate, m.audio.channels, m.audio.extradata, onWords, err))
 			blog(LOG_WARNING, "[StreamGuard] speech recognition off: %s", err.c_str());
+		else
+			blog(LOG_INFO, "[StreamGuard] speech recognition on: %s, %zu keyword rule section(s)",
+			     transcriber_.status().c_str(), rules().rules().size());
 	}
 }
 
@@ -473,7 +518,6 @@ void Controller::onAudioPacket(const Packet &p)
 void Controller::workerLoop()
 {
 	using namespace std::chrono;
-	auto lastRefill = steady_clock::now();
 	while (workerRunning_) {
 		for (ProcessingJob &job : engine_.takeJobs()) {
 			std::vector<Packet> out;
@@ -492,10 +536,6 @@ void Controller::workerLoop()
 			if (!r.ok())
 				blog(LOG_WARNING, "[StreamGuard] %s: %s %s", job.effect.c_str(), toString(r.status),
 				     r.detail.c_str());
-		}
-		if (settings().autoRefill && steady_clock::now() - lastRefill > seconds(1)) {
-			lastRefill = steady_clock::now();
-			engine_.refill();
 		}
 		std::this_thread::sleep_for(milliseconds(20));
 	}

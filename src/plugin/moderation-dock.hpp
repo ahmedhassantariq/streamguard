@@ -67,6 +67,7 @@ private:
 	QTimer *timer_ = nullptr;
 	QElapsedTimer previewClock_;
 	qint64 previewGopPts_ = -1;
+	std::string lastStopReason_;
 };
 
 } // namespace sg

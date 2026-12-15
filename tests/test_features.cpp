@@ -558,6 +558,90 @@ TEST_CASE("Refill is undoable until its filler is queued; budget rules hold")
 	CHECK_EQ(r.engine.snapshot().effectiveDelay, 30 * kSecond);
 }
 
+TEST_CASE("Auto refill at the cut: viewers see a hold instead of a skip, delay never shrinks")
+{
+	StreamSpec spec;
+	spec.duration = 80 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::AtCut;
+	Runner r(c);
+	sg::EditResult cut;
+	Micros effLater = 0;
+	r.run(input, 75 * kSecond,
+	      {{25 * kSecond, [&] { cut = r.engine.addCut({15 * kSecond, 20 * kSecond}); }},
+	       {26 * kSecond, [&] { effLater = r.engine.snapshot().effectiveDelay; }}});
+	REQUIRE(cut.ok());
+	// Compensated as soon as the cut's end was known: 235 audio frames.
+	CHECK_EQ(effLater, 25 * kSecond + 235 * 21'333);
+	const auto s = r.engine.snapshot();
+	CHECK_EQ(s.effectiveDelay, 25 * kSecond + 235 * 21'333);
+	CHECK(!s.canUndo); // automatic refills stay out of the undo history
+	CHECK_EQ(countOriginal(r, TrackType::Video, 15 * kSecond, 20 * kSecond), 0u);
+	CHECK_EQ(countOriginal(r, TrackType::Audio, 15 * kSecond, 20 * kSecond), 0u);
+	CHECK_EQ(continuityErrors(r, TrackType::Video, 2 * 34 * kMillisecond), 0);
+	CHECK_EQ(continuityErrors(r, TrackType::Audio, 22 * kMillisecond), 0);
+	// The hold sits at the seam: content after the cut airs at its normal
+	// time again, and the frozen picture is from before the cut (14 s).
+	for (const Emitted *e : r.track(TrackType::Video))
+		if (e->original >= 20 * kSecond && e->original != 14 * kSecond)
+			CHECK(absd(e->packet.pts - (e->original + 13'333)) <= kMillisecond);
+	CHECK(countOriginal(r, TrackType::Video, 14 * kSecond, 14 * kSecond + 1) > 100u);
+}
+
+TEST_CASE("Auto refill at the cut is withdrawn when the cut is undone")
+{
+	StreamSpec spec;
+	spec.duration = 60 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::AtCut;
+	Runner r(c);
+	std::size_t editsBefore = 0;
+	r.run(input, 55 * kSecond,
+	      {{25 * kSecond, [&] { r.engine.addCut({15 * kSecond, 20 * kSecond}); }},
+	       {26 * kSecond, [&] {
+			editsBefore = r.engine.snapshot().cuts.size();
+			CHECK(r.engine.undo().ok());
+		}}});
+	CHECK_EQ(editsBefore, 2u); // the cut and its refill
+	const auto s = r.engine.snapshot();
+	CHECK_EQ(s.effectiveDelay, 30 * kSecond);
+	CHECK_EQ(s.fillerPackets, 0u);
+	CHECK_EQ(s.droppedPackets, 0u);
+}
+
+TEST_CASE("Gradual auto refill wins the delay back in short holds")
+{
+	StreamSpec spec;
+	spec.duration = 120 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::Gradual;
+	c.refillChunk = 500 * kMillisecond;
+	c.refillInterval = 3 * kSecond;
+	Runner r(c);
+	Micros effAt40 = 0;
+	std::size_t insertsAt40 = 0;
+	r.run(input, 115 * kSecond,
+	      {{25 * kSecond, [&] { r.engine.addCut({15 * kSecond, 17 * kSecond}); }},
+	       {40 * kSecond, [&] {
+			const auto s = r.engine.snapshot();
+			effAt40 = s.effectiveDelay;
+			for (const auto &e : s.cuts)
+				insertsAt40 += e.kind == sg::EditKind::Insert;
+		}}});
+	// 2 s back in 4 holds of ~0.5 s, one every 3 s: done well before 40 s.
+	CHECK(effAt40 >= 30 * kSecond);
+	CHECK(effAt40 < 30 * kSecond + 4 * 21'333 + 1);
+	const auto s = r.engine.snapshot();
+	CHECK(s.effectiveDelay >= 30 * kSecond);
+	CHECK(s.fillerPackets > 4u * (15 + 23));
+	CHECK_EQ(continuityErrors(r, TrackType::Video, 2 * 34 * kMillisecond), 0);
+	CHECK_EQ(continuityErrors(r, TrackType::Audio, 22 * kMillisecond), 0);
+	(void)insertsAt40;
+}
+
 // --- Memory -----------------------------------------------------------------------
 
 TEST_CASE("Disk spill: identical output, bounded RAM, files cleaned up")

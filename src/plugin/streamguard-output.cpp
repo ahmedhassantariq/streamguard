@@ -59,16 +59,14 @@ void senderLoop(StreamGuardOutput *s)
 {
 	Controller &ctl = Controller::instance();
 	std::string err;
-	if (!s->pump->start(err)) {
-		blog(LOG_WARNING, "[StreamGuard] %s", err.c_str());
-		s->running = false;
-		ctl.setPump(nullptr);
-		obs_output_signal_stop(s->output, OBS_OUTPUT_CONNECT_FAILED);
-		return;
-	}
-	if (!err.empty())
+	// A destination that isn't reachable yet is retried every 2 s, exactly
+	// like one that dropped: the delay buffer fills meanwhile, and the
+	// output only gives up once every destination has failed for 60 s.
+	if (!s->pump->start(err))
+		blog(LOG_WARNING, "[StreamGuard] no destination reachable yet, retrying: %s", err.c_str());
+	else if (!err.empty())
 		blog(LOG_WARNING, "[StreamGuard] not every destination connected: %s", err.c_str());
-	blog(LOG_INFO, "[StreamGuard] connected; broadcasting with a %lld s delay to %zu destination(s)",
+	blog(LOG_INFO, "[StreamGuard] live with a %lld s delay to %zu destination(s)",
 	     static_cast<long long>(ctl.engine().config().delay / kSecond), s->urls.size());
 	obs_output_begin_data_capture(s->output, 0);
 
@@ -83,6 +81,9 @@ void senderLoop(StreamGuardOutput *s)
 		// the delay and the moderation guarantees stay intact: packets due
 		// during an outage are discarded, never sent unreviewed or late.
 		if (s->pump->step() == OutputPump::State::Failed) {
+			const auto st = s->pump->status();
+			if (!st.empty() && !st.front().lastError.empty())
+				obs_output_set_last_error(s->output, st.front().lastError.c_str());
 			s->running = false;
 			obs_output_signal_stop(s->output, OBS_OUTPUT_DISCONNECTED);
 			break;
