@@ -14,10 +14,10 @@ Legend: [x] done · [~] partly done (see note) · [ ] open
 - [x] Emergency hotkeys
 - [x] Core unit tests (sync, continuity, B-frames, soak)
 - [~] Verified against a real RTMP ingest. The plugin builds and links against
-  the OBS 31.1.1 SDK. The engine and FLV/RTMP sink are verified end to end
+  the OBS 33.0.3 SDK. The engine and FLV/RTMP sink are verified end to end
   with real x264 + AAC media against a real RTMP server
   (`streamguard_rtmp_e2e` + `tests/rtmp_e2e_check.py`). **Still open:** a
-  manual session in a running OBS 31–33 against Twitch/YouTube.
+  manual session in a running OBS 33 against Twitch/YouTube.
 
 ## M2: Manual moderation, complete (v0.2)
 - [~] **Buffered preview**: hovering the timeline decodes the buffered GOP
