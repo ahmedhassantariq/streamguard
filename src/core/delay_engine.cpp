@@ -398,13 +398,20 @@ std::vector<Packet> DelayEngine::poll()
 
 bool DelayEngine::deadline(const Decision &d, Micros now)
 {
+	// A hold adds its length to the delay for good. Holds stop at maxHold,
+	// and never push the delay past the maximum: the buffer stays bounded
+	// however many holds a long stream sees.
+	auto mayHold = [&] {
+		const Micros held = holdSince_ ? now - *holdSince_ : 0;
+		return held < cfg_.maxHold && effectiveDelayLocked() + held < EngineConfig::kMaxDelay;
+	};
 	if (d.blocker == Blocker::Gate) {
 		auto it = gates_.find(d.blockerId);
 		if (it == gates_.end())
 			return true;
 		GatePolicy policy = it->second.policy;
 		if (policy == GatePolicy::Hold) {
-			if (!holdSince_ || now - *holdSince_ < cfg_.maxHold)
+			if (mayHold())
 				return false;
 			policy = GatePolicy::Cut;
 		}
@@ -419,7 +426,7 @@ bool DelayEngine::deadline(const Decision &d, Micros now)
 		return true;
 	FailSafe fs = cfg_.processingFailSafe;
 	if (fs == FailSafe::Hold) {
-		if (!holdSince_ || now - *holdSince_ < cfg_.maxHold)
+		if (mayHold())
 			return false;
 		fs = FailSafe::Drop;
 	}

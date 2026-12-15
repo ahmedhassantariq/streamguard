@@ -430,6 +430,28 @@ TEST_CASE("Flags: Hold extends the delay until the streamer answers")
 	CHECK_EQ(continuityErrors(r, TrackType::Video, 34 * kMillisecond), 0);
 }
 
+TEST_CASE("Flags: holds never push the delay past the maximum")
+{
+	StreamSpec spec;
+	spec.duration = 160 * kSecond;
+	const auto input = generate(spec);
+	sg::EngineConfig c;
+	c.delay = 118 * kSecond;
+	c.maxHold = 10 * kSecond;
+	Runner r(c);
+	r.run(input, 150 * kSecond, {{20 * kSecond, [&] {
+					      sg::Flag f;
+					      f.range = {15 * kSecond, 15'500 * kMillisecond};
+					      f.deadlinePolicy = sg::GatePolicy::Hold;
+					      r.engine.raiseFlag(f);
+				      }}});
+	const auto s = r.engine.snapshot();
+	// Held only ~2 s (up to the 120 s cap), then the fallback cut applied.
+	CHECK(s.heldExtra <= 2 * kSecond + 40 * kMillisecond);
+	CHECK(s.effectiveDelay <= sg::EngineConfig::kMaxDelay);
+	CHECK_EQ(countOriginal(r, TrackType::Video, 15 * kSecond, 16 * kSecond), 0u);
+}
+
 TEST_CASE("Flags: automatic actions and resolving to a bleep")
 {
 	StreamSpec spec;
@@ -879,6 +901,8 @@ TEST_CASE("Soak: random edits, flags and refills never break the output")
 				++okEdits;
 			const auto s = r.engine.snapshot();
 			CHECK(s.effectiveDelay >= c.minEffectiveDelay);
+			// Holds may extend the delay, but never past the maximum.
+			CHECK(s.effectiveDelay <= sg::EngineConfig::kMaxDelay + c.maxHold);
 		});
 	}
 	std::size_t maxPackets = 0;
@@ -899,7 +923,7 @@ TEST_CASE("Soak: random edits, flags and refills never break the output")
 	CHECK_EQ(continuityErrors(r, TrackType::Video, 200 * kSecond), 0);
 	CHECK_EQ(continuityErrors(r, TrackType::Audio, 200 * kSecond), 0);
 	CHECK_EQ(unexpectedStalls, 0);
-	CHECK(maxPackets < static_cast<std::size_t>(78 * 130));
-	// Everything captured more than (delay + holds) ago has gone out.
-	CHECK(r.engine.snapshot().bufferedPackets < static_cast<std::size_t>(78 * 130));
+	// Bounded by the maximum delay (120 s of ~78 packets/s), however long.
+	CHECK(maxPackets < static_cast<std::size_t>(78 * 125));
+	CHECK(r.engine.snapshot().bufferedPackets < static_cast<std::size_t>(78 * 125));
 }

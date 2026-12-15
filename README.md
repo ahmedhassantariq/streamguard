@@ -2,34 +2,62 @@
 
 Delayed-stream moderation for OBS Studio. StreamGuard holds your stream in a
 5–120 second buffer and gives you a dock where you can see what is about to go
-out, select a range, and cut it before viewers ever see it. Audio and video are
-removed together, so they stay in sync, and the stream doesn't stall.
+out, select a range, and cut, mute, bleep or freeze it before viewers ever see
+it. Keyword rules (optionally fed by on-device speech recognition) can flag
+content for you; anything flagged is held until you decide, or until a policy
+you chose applies. Audio and video stay in sync, and the stream doesn't stall.
 
-**Status: MVP (v0.1).** The goal for this milestone: a 30-second delayed stream
-where you can remove a 5-second audio/video segment before broadcast, without
-interrupting the stream or knocking audio and video out of sync.
+**Status: v0.2.** See [docs/ROADMAP.md](docs/ROADMAP.md) for what is done and
+what is still open.
 
-## What works in v0.1
+## Features
 
-- A custom OBS output (`streamguard_output`) that takes encoded H.264/AAC from
-  OBS, delays it, and sends it as FLV over RTMP/RTMPS through FFmpeg. It uses
-  the server and key from *Settings → Stream*.
-- A delay you can set from 5 to 120 s. The buffer is held in RAM.
-- The **StreamGuard** dock, with:
-  - a live timeline of the buffer showing keyframes, the on-air head, the live
-    edge, the locked zone, and your cuts
-  - drag-to-select, which snaps to keyframes (hold Shift to place freely)
-  - **Cut selection** (Del), **Undo** (Ctrl+Z), **Redo** (Ctrl+Y), and
-    removing a cut from the list
-  - a **PANIC** button that cuts the last N seconds (10 s by default)
-- Hotkeys for the emergency cut, undo and redo. Set them in *Settings → Hotkeys*.
-- Safety guarantees:
-  - An edit is refused, or trimmed, if any part of it is already on air or
-    within 250 ms of going out.
-  - Undo is refused once a cut has started going out.
-  - A cut can't reduce the effective delay below 2 s.
+- **Delayed output.** A custom OBS output (`streamguard_output`) takes encoded
+  H.264, HEVC or AV1 video plus AAC from OBS, delays it, and sends FLV over
+  RTMP/RTMPS through FFmpeg (HEVC/AV1 as enhanced FLV). It uses the server and
+  key from *Settings → Stream*, plus any number of extra destinations.
+- **Edits** on the buffered timeline. All of them can be undone and redone
+  until they reach air.
+  - **Cut** (Del): removes audio and video; later content moves up.
+  - **Mute** (M): replaces the selected audio with silence, exact to the
+    audio frame.
+  - **Bleep** (B): replaces the selected audio with a 1 kHz tone.
+  - **Freeze** (F): holds an already-aired picture over the selected GOPs.
+  - **PANIC**: cuts the last N seconds (10 s by default).
+  - **Refill delay**: cuts use up delay; this restores it by holding the
+    picture (with silence) for as long as was cut. It can also run
+    automatically after every cut.
+- **Flags and approvals.** Rules or the speech recogniser raise flags. A flag
+  either acts immediately (cut / mute / bleep) or waits for review. Reviewed
+  content is held by the scheduler, never sent as is. The dock shows a
+  countdown, and you answer Allow / Cut / Mute / Bleep. If nobody answers in
+  time, your policy applies: cut, mute, hold (extend the delay, up to a limit),
+  or allow.
+- **Keyword rules** in a small INI format: words, prefix wildcards, phrases,
+  regular expressions, confidence thresholds, padding, per-category actions.
+- **Speech recognition** (optional build): whisper.cpp transcribes the
+  buffered audio on your machine. Words are mapped onto the stream timeline
+  and matched against the rules.
+- **Preview**: hover over the timeline to see the buffered picture there.
+- **Memory**: RAM-only by default. Optionally spill to disk beyond a RAM limit,
+  and cap the total buffer, with a policy for when it fills up.
+- **Reliability**: each destination reconnects on its own and resumes on a
+  keyframe. Content that came due during an outage is skipped, never sent
+  late. If processing (bleep/freeze) misses its broadcast time, a fail-safe
+  applies (drop, hold, or air the original).
+- **Hotkeys** (*Settings → Hotkeys*): panic, undo, redo, refill, cut all
+  pending flags, allow all pending flags.
 
-### How a cut works (and its one trade-off)
+### Safety guarantees
+
+- An edit is refused, or trimmed, if any part of it is already on air or
+  within 250 ms of going out. Undo follows the same rule.
+- Content under an unanswered flag, or under a bleep/freeze that hasn't been
+  processed yet, is never sent unprocessed.
+- A cut can't reduce the effective delay below 2 s. Holds can't push it past
+  120 s, so the buffer stays bounded.
+
+### How a cut works (and its trade-offs)
 
 Cuts land on keyframe boundaries (StreamGuard's encoder uses a 1 s keyframe
 interval), so nothing has to be re-encoded. When the on-air head reaches a cut,
@@ -37,25 +65,39 @@ the cut packets are dropped. Every later packet, audio and video alike, has its
 timestamps moved back by exactly the cut length, so viewers get one continuous
 stream with no freeze and no A/V offset.
 
-The trade-off: each cut uses up its own length of delay. After a 5 s cut in a
-30 s delay, the effective delay is 25 s. The dock shows the effective delay.
-Refilling the delay (inserting a holding screen) is on the roadmap.
+- Each cut uses up its own length of delay. After a 5 s cut in a 30 s delay,
+  the effective delay is 25 s. Use **Refill delay** (or auto refill) to get it
+  back.
+- Because video cuts follow keyframes and AAC frames have their own 21 ms
+  grid, a cut seam can leave a gap shorter than one audio frame. Players
+  bridge it with silence. A/V sync is unaffected.
 
 ## Building
 
-Prerequisites (Windows): Visual Studio 2022, CMake 3.28 or later, an OBS Studio
-30+ source build (it provides the `libobs` and `obs-frontend-api` CMake
-packages), Qt 6, and the obs-deps FFmpeg. Easiest is to build OBS from source
-first and point StreamGuard at that build and its deps.
+### Windows (plugin + tests)
+
+You need Visual Studio 2022 or later with the C++ workload, CMake 3.28 or
+later, and PowerShell. The script downloads (hash-checked) the OBS 31.1.1
+sources and the matching prebuilt obs-deps and Qt 6, then builds the libobs and
+obs-frontend-api SDK. Keep the folder path short:
 
 ```powershell
-$env:OBS_BUILD_DIR = "C:\src\obs-studio\build_x64"
-$env:OBS_DEPS_DIR  = "C:\src\obs-studio\.deps\obs-deps-2024-XX-XX-x64"
-$env:QT_DIR        = "C:\src\obs-studio\.deps\obs-deps-qt6-2024-XX-XX-x64"
-cmake --preset windows-x64
-cmake --build --preset windows-x64
+.\scripts\fetch-obs-deps.ps1 -Dest C:\sgdeps
+cmake -S . -B build_x64 -A x64 "-DCMAKE_PREFIX_PATH=C:/sgdeps/sdk;C:/sgdeps/deps;C:/sgdeps/qt6" -DFFMPEG_ROOT=C:/sgdeps/deps
+cmake --build build_x64 --config RelWithDebInfo
 cmake --install build_x64 --config RelWithDebInfo --prefix "C:\Program Files\obs-studio"
 ```
+
+(Or put the deps in `.deps` and use `cmake --preset windows-x64-deps`.)
+
+Speech recognition is an option, because it downloads whisper.cpp at
+configure time: add `-DSTREAMGUARD_WITH_WHISPER=ON`. At runtime, pick a ggml
+model (for example `ggml-base.en.bin` from the whisper.cpp project) in the
+settings.
+
+To build the installer, run `iscc /DAppVersion=0.2.0 /DStageDir=..\stage
+installer\streamguard.iss` after `cmake --install ... --prefix stage`. CI does
+this too (see [.github/workflows/build.yml](.github/workflows/build.yml)).
 
 ### Core tests only (no OBS, Qt or FFmpeg needed)
 
@@ -66,20 +108,38 @@ ctest --preset core-tests
 ```
 
 These tests run the real engine against a simulated 30 fps + 48 kHz encoder
-with a manual clock. They check the MVP properties: the cut content is never
-emitted, timestamps are continuous and monotonic, A/V shift is identical,
-emission is wall-clock continuous, and edits are refused once content is
-committed. They also cover B-frame streams and a 10-minute soak test.
+with a manual clock. They check that cut content is never emitted, timestamps
+stay continuous and monotonic, A/V shift is identical, and emission stays
+wall-clock continuous. They cover mutes, bleep/freeze processing with every
+fail-safe, flags with every deadline policy, refill, disk spill, overflow,
+keyword rules, the output pump (reconnect, multi-destination), B-frame streams
+and a randomised soak. `STREAMGUARD_SOAK_MINUTES=720` runs the 12-hour soak
+(about 10 s of real time).
+
+### End-to-end against a real RTMP ingest (no OBS needed)
+
+`streamguard_rtmp_e2e` encodes real H.264 (with B-frames) and AAC, runs them
+through the engine on the wall clock with a cut, mute, bleep, freeze and
+refill, and streams to an RTMP server. `tests/rtmp_e2e_check.py` then verifies
+the recording: continuity, length, decodability, and the audio content of
+every edited region.
+
+```powershell
+ffmpeg -y -listen 1 -i rtmp://127.0.0.1:19350/live/test -c copy out.flv   # in a second terminal
+build_x64\RelWithDebInfo\streamguard_rtmp_e2e.exe
+python tests\rtmp_e2e_check.py out.flv
+```
 
 ## Using it
+
+See [docs/USER_GUIDE.md](docs/USER_GUIDE.md). In short:
 
 1. Set up your service in *Settings → Stream* as usual. Don't press OBS's own
    *Start Streaming*. StreamGuard sends to the same destination.
 2. Open *Docks → StreamGuard*, choose a delay, and click **Go Live (delayed)**.
-3. The live edge (green) is the right side of the timeline. Drag over anything
-   you don't want broadcast, then press **Cut selection** (or Del). The red ON
-   AIR line moves from left to right. Anything to its left is locked.
+3. Drag over anything you don't want broadcast, then press **Cut**, **Mute**,
+   **Bleep** or **Freeze**. The red ON AIR line moves from left to right.
+   Anything to its left is locked.
 4. **PANIC** (or its hotkey) removes the last 10 seconds right away.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and
-[docs/ROADMAP.md](docs/ROADMAP.md) for the planned features.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
