@@ -13,6 +13,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-Wall -Wextra)
 endif()
@@ -23,6 +24,14 @@ add_library(streamguard_core STATIC
   src/core/clock.hpp
   src/core/packet_buffer.hpp
   src/core/packet_buffer.cpp
+  src/core/spill_store.hpp
+  src/core/spill_store.cpp
+  src/core/processing.hpp
+  src/core/processing.cpp
+  src/core/rules.hpp
+  src/core/rules.cpp
+  src/core/output_pump.hpp
+  src/core/output_pump.cpp
   src/core/edit_list.hpp
   src/core/edit_list.cpp
   src/core/delay_engine.hpp
@@ -33,7 +42,7 @@ set_target_properties(streamguard_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # --- Tests -------------------------------------------------------------------
 if(STREAMGUARD_BUILD_TESTS)
   enable_testing()
-  add_executable(streamguard_tests tests/test_main.cpp tests/mini_test.hpp tests/sim_stream.hpp)
+  add_executable(streamguard_tests tests/test_main.cpp tests/test_features.cpp tests/mini_test.hpp tests/sim_stream.hpp)
   target_link_libraries(streamguard_tests PRIVATE streamguard_core)
   target_include_directories(streamguard_tests PRIVATE tests)
   add_test(NAME streamguard_core_tests COMMAND streamguard_tests)
