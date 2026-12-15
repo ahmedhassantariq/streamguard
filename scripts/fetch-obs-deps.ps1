@@ -22,16 +22,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Pinned versions and SHA-256 hashes (same set as obs-plugintemplate).
-$ObsVersion = '31.1.1'
-$DepsVersion = '2025-07-11'
+# Pinned versions and SHA-256 hashes. The plugin must be built against the
+# OBS release it runs in: OBS bundles FFmpeg and Qt, and their DLL names change
+# between OBS releases (OBS 33 ships FFmpeg 8: avcodec-62.dll). These match
+# obs-studio 33.0.3's CMakePresets.json.
+$ObsVersion = '33.0.3'
+$DepsVersion = '2026-10-23'
 $Downloads = @(
     @{ Name = 'obs.zip';  Url = "https://github.com/obsproject/obs-studio/archive/refs/tags/$ObsVersion.zip";
-       Hash = '2c8427c10b55ac6d68008df2e9a3e82f4647aaad18f105e30d4713c2de678ccf' },
+       Hash = '85a9d6d3dcdb6c972a445e8f0b3c03e1db9d914e9666c3a94bf0a15df4cadce7' },
     @{ Name = 'deps.zip'; Url = "https://github.com/obsproject/obs-deps/releases/download/$DepsVersion/windows-deps-$DepsVersion-x64.zip";
-       Hash = 'c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7' },
+       Hash = '7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe' },
     @{ Name = 'qt6.zip';  Url = "https://github.com/obsproject/obs-deps/releases/download/$DepsVersion/windows-deps-qt6-$DepsVersion-x64.zip";
-       Hash = '0e76bf0555dd5382838850b748d3dcfab44a1e1058441309ab54e1a65b156d0a' }
+       Hash = '78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47' }
 )
 
 New-Item -ItemType Directory -Force $Dest | Out-Null

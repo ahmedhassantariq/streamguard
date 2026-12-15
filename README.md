@@ -77,9 +77,17 @@ stream with no freeze and no A/V offset.
 ### Windows (plugin + tests)
 
 You need Visual Studio 2022 or later with the C++ workload, CMake 3.28 or
-later, and PowerShell. The script downloads (hash-checked) the OBS 31.1.1
+later, and PowerShell. The script downloads (hash-checked) the OBS 33.0.3
 sources and the matching prebuilt obs-deps and Qt 6, then builds the libobs and
 obs-frontend-api SDK. Keep the folder path short:
+
+> **Build against the OBS release you run.** StreamGuard uses the FFmpeg and Qt
+> DLLs that OBS ships, and their names change between OBS releases. OBS 31
+> ships FFmpeg 7 (`avcodec-61.dll`), OBS 33 ships FFmpeg 8 (`avcodec-62.dll`).
+> A plugin built for one won't load in the other: OBS logs "LoadLibrary failed
+> ... The specified module could not be found". To target another OBS release,
+> change the versions and hashes in `scripts/fetch-obs-deps.ps1` to the ones in
+> that release's `CMakePresets.json`.
 
 ```powershell
 .\scripts\fetch-obs-deps.ps1 -Dest C:\sgdeps

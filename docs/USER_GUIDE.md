@@ -117,6 +117,7 @@ Most settings apply to the next stream you start.
 
 | Symptom | What to do |
 |---|---|
+| Plugin manager shows *streamguard* with an error, and the log says `LoadLibrary failed for '...streamguard.dll': The specified module could not be found` | The plugin was built for a different OBS release (each OBS release bundles its own FFmpeg). Install the StreamGuard release built for your OBS version. 0.2.1 and later target OBS 33. |
 | "No stream service is configured" | Set a service and key in *Settings → Stream*, or add an extra destination. |
 | "Stop the regular OBS stream first" | OBS's own stream is running. Stop it; StreamGuard sends to the same place. |
 | "Could not create the encoders" | The chosen encoder isn't available (for example NVENC without an NVIDIA GPU). Pick another under *Settings → Stream*. |
