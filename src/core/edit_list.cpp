@@ -4,6 +4,33 @@
 
 namespace sg {
 
+const char *toString(EditKind k)
+{
+	switch (k) {
+	case EditKind::Cut: return "cut";
+	case EditKind::Mute: return "mute";
+	case EditKind::Replace: return "replace";
+	case EditKind::Insert: return "insert";
+	}
+	return "?";
+}
+
+bool Edit::covers(const Packet &p) const
+{
+	if (!maskHas(tracks, p.type))
+		return false;
+	if (!p.isVideo() && kind == EditKind::Mute && !maskHas(tracks, TrackType::Video))
+		return requested.contains(p.pts);
+	if (p.isVideo()) {
+		if (p.dts < start.dts)
+			return false;
+		return !end || p.dts < end->dts;
+	}
+	if (p.pts < start.pts)
+		return false;
+	return !end || p.pts < end->pts;
+}
+
 CutId EditList::add(Cut c)
 {
 	c.id = nextId_++;
@@ -98,12 +125,25 @@ bool EditList::resolveEnds(const std::function<std::optional<KeyPoint>(Micros)> 
 	return changed;
 }
 
+std::vector<Edit> EditList::activeOfKind(EditKind k) const
+{
+	std::vector<Edit> out;
+	for (CutId id : active_) {
+		const Edit &e = cuts_.at(id);
+		if (e.kind == k)
+			out.push_back(e);
+	}
+	std::sort(out.begin(), out.end(), [](const Edit &a, const Edit &b) { return a.start.pts < b.start.pts; });
+	return out;
+}
+
 std::vector<Interval> EditList::merged() const
 {
 	std::vector<const Cut *> list;
 	list.reserve(active_.size());
 	for (CutId id : active_)
-		list.push_back(&cuts_.at(id));
+		if (cuts_.at(id).kind == EditKind::Cut)
+			list.push_back(&cuts_.at(id));
 	std::sort(list.begin(), list.end(),
 		  [](const Cut *a, const Cut *b) { return a->start.pts < b->start.pts; });
 

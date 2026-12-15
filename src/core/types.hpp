@@ -23,6 +23,13 @@ using CutId = std::uint64_t;
 
 enum class TrackType : std::uint8_t { Video, Audio };
 
+// Which tracks an edit applies to.
+enum TrackMask : std::uint8_t { kVideoTrack = 1, kAudioTrack = 2, kBothTracks = 3 };
+inline bool maskHas(std::uint8_t mask, TrackType t)
+{
+	return (mask & (t == TrackType::Video ? kVideoTrack : kAudioTrack)) != 0;
+}
+
 // One encoded access unit (a compressed video frame or an audio frame).
 struct Packet {
 	TrackType type = TrackType::Video;
@@ -33,7 +40,14 @@ struct Packet {
 	int priority = 0;    // OBS drop priority, carried through untouched
 	std::shared_ptr<const std::vector<std::uint8_t>> data;
 
-	std::size_t size() const { return data ? data->size() : 0; }
+	// Set while the payload lives in the disk spill instead of RAM
+	// (PacketBuffer manages this; data is null meanwhile).
+	std::int32_t spillSegment = -1;
+	std::uint64_t spillOffset = 0;
+	std::uint32_t spillSize = 0;
+
+	bool spilled() const { return spillSegment >= 0; }
+	std::size_t size() const { return data ? data->size() : (spilled() ? spillSize : 0); }
 	bool isVideo() const { return type == TrackType::Video; }
 	// The timestamp the scheduler orders and classifies by: decode time for
 	// video (that is what defines GOP membership), presentation time for audio.

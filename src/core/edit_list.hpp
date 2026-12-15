@@ -6,20 +6,44 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace sg {
 
-// A non-destructive removal of everything between two keyframes. The buffered
-// packets are never touched; the scheduler consults the active cuts when a
-// packet reaches the front of the queue.
-struct Cut {
+// What an edit does to the content in its range.
+enum class EditKind : std::uint8_t {
+	Cut,     // remove audio and video; later content moves up (uses delay)
+	Mute,    // suppress the masked tracks in place: audio becomes silence,
+	         // video freezes on the last frame. No time is removed.
+	Replace, // swap the masked tracks for processed packets (bleep, freeze,
+	         // ...) produced by a processor; gated until the result is ready
+	Insert,  // add `insertLength` of filler at `start` (refills the delay)
+};
+
+const char *toString(EditKind k);
+
+// A non-destructive edit. The buffered packets are never touched by Cut and
+// Mute: the scheduler consults the active edits when a packet reaches the
+// front of the queue. Replace splices its processed packets into the buffer
+// once they are ready (and back out on undo).
+struct Edit {
 	CutId id = 0;
+	EditKind kind = EditKind::Cut;
+	std::uint8_t tracks = kBothTracks; // Mute / Replace
 	TimeRange requested;          // what the user selected
 	KeyPoint start;               // snapped: keyframe at/before requested.start
 	std::optional<KeyPoint> end;  // snapped: keyframe at/after requested.end,
 	                              // unknown until that keyframe has arrived
+	std::string effect;           // Replace: processor effect name
+	Micros insertLength = 0;      // Insert: filler duration
+
+	// Range a packet of type `t` is affected in. Audio-only mutes use the
+	// exact requested range (audio frames are independent); everything else
+	// uses keyframe boundaries (video by dts, audio by pts).
+	bool covers(const Packet &p) const;
 };
+using Cut = Edit; // v0.1 name
 
 // Union of overlapping active cuts, as the scheduler sees them.
 struct Interval {
@@ -57,12 +81,13 @@ public:
 
 	const Cut *find(CutId id) const;
 	bool isActive(CutId id) const { return active_.count(id) != 0; }
-	std::vector<Cut> activeCuts() const;
+	std::vector<Cut> activeCuts() const; // every active edit, any kind
+	std::vector<Edit> activeOfKind(EditKind k) const;
 
 	// Fill in end keyframes once they exist. Returns true if anything changed.
 	bool resolveEnds(const std::function<std::optional<KeyPoint>(Micros)> &keyframeAtOrAfter);
 
-	// Active cuts merged into sorted, non-overlapping intervals.
+	// Active Cut edits merged into sorted, non-overlapping intervals.
 	std::vector<Interval> merged() const;
 
 	// Permanently forget cuts (they are fully on air / fully dropped) and every

@@ -1,6 +1,10 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "windows-x64",
@@ -8,12 +12,25 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build_x64",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
       "cacheVariables": {
         "STREAMGUARD_BUILD_PLUGIN": "ON",
         "STREAMGUARD_BUILD_TESTS": "ON",
         "CMAKE_PREFIX_PATH": "$env{OBS_BUILD_DIR};$env{OBS_DEPS_DIR};$env{QT_DIR}",
         "FFMPEG_ROOT": "$env{OBS_DEPS_DIR}"
+      }
+    },
+    {
+      "name": "windows-x64-deps",
+      "displayName": "Windows x64 - plugin + tests, deps from scripts/fetch-obs-deps.ps1",
+      "inherits": "windows-x64",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "${sourceDir}/.deps/sdk;${sourceDir}/.deps/deps;${sourceDir}/.deps/qt6",
+        "FFMPEG_ROOT": "${sourceDir}/.deps/deps"
       }
     },
     {
@@ -25,13 +42,68 @@
         "STREAMGUARD_BUILD_TESTS": "ON",
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "linux-x64",
+      "displayName": "Linux - plugin + tests (system OBS, Qt 6 and FFmpeg dev packages)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build_linux",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "STREAMGUARD_BUILD_PLUGIN": "ON",
+        "STREAMGUARD_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "windows-x64", "configurePreset": "windows-x64", "configuration": "RelWithDebInfo" },
-    { "name": "core-tests", "configurePreset": "core-tests", "configuration": "Release" }
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-x64-deps",
+      "configurePreset": "windows-x64-deps",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "core-tests",
+      "configurePreset": "core-tests",
+      "configuration": "Release"
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64"
+    }
   ],
   "testPresets": [
-    { "name": "core-tests", "configurePreset": "core-tests", "configuration": "Release", "output": { "outputOnFailure": true } }
+    {
+      "name": "core-tests",
+      "configurePreset": "core-tests",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-x64-deps",
+      "configurePreset": "windows-x64-deps",
+      "configuration": "RelWithDebInfo",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

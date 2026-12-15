@@ -1,6 +1,9 @@
 #pragma once
 
+#include "spill_store.hpp"
 #include "types.hpp"
+
+#include <functional>
 
 #include <deque>
 #include <optional>
@@ -22,10 +25,28 @@ public:
 	bool empty() const { return q_.empty(); }
 	const Packet &front() const { return q_.front(); }
 	Packet popFront();
+	// Indexed access for the scheduler's per-track lookahead.
+	const Packet &at(std::size_t i) const { return q_[i]; }
+	Packet takeAt(std::size_t i); // removes it, payload loaded
 	void clear();
 
 	std::size_t packetCount() const { return q_.size(); }
-	std::size_t bytes() const { return bytes_; }
+	std::size_t bytes() const { return bytes_; }       // RAM + disk
+	std::size_t ramBytes() const { return ramBytes_; }
+	std::uint64_t diskBytes() const { return spill_.diskBytes(); }
+
+	// Keep at most `ramLimit` payload bytes in RAM; the rest goes to segment
+	// files in `dir`. ramLimit 0 or an empty dir disables spilling.
+	void setSpill(std::size_t ramLimit, std::string dir);
+
+	// Copies (with payloads loaded) of the buffered packets for which pred is
+	// true, in buffer order.
+	std::vector<Packet> copyIf(const std::function<bool(const Packet &)> &pred);
+	// Presentation time of the first buffered packet matching pred.
+	std::optional<Micros> firstPts(const std::function<bool(const Packet &)> &pred) const;
+	// Removes the packets for which `remove` is true and inserts `insert`,
+	// keeping schedule-timestamp order. Returns the removed packets (loaded).
+	std::vector<Packet> splice(const std::function<bool(const Packet &)> &remove, std::vector<Packet> insert);
 
 	// Newest presentation time received on any track.
 	std::optional<Micros> liveEdge() const;
@@ -44,9 +65,14 @@ public:
 	std::optional<Micros> keyframeInterval() const;
 
 private:
+	void account(const Packet &p, bool add);
+
 	std::deque<Packet> q_;
 	std::deque<KeyPoint> kfs_;
 	std::size_t bytes_ = 0;
+	std::size_t ramBytes_ = 0;
+	std::size_t ramLimit_ = 0;
+	SpillStore spill_;
 	bool started_ = false;
 	Micros firstKeyPts_ = 0;
 	std::optional<Micros> maxPts_;

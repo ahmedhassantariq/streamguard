@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/types.hpp"
+#include "core/output_pump.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -13,9 +13,10 @@ struct AVStream;
 namespace sg {
 
 struct VideoParams {
+	std::string codec = "h264"; // h264 | hevc | av1 (HEVC/AV1 use enhanced FLV)
 	int width = 0;
 	int height = 0;
-	std::vector<std::uint8_t> extradata; // H.264 SPS/PPS as produced by the OBS encoder
+	std::vector<std::uint8_t> extradata; // codec configuration from the OBS encoder
 };
 
 struct AudioParams {
@@ -26,29 +27,30 @@ struct AudioParams {
 
 // Muxes the scheduler's output to FLV over RTMP(S) with libavformat.
 // Blocking calls can be interrupted from another thread with abort().
-class FfmpegSink {
+class FfmpegSink final : public Sink {
 public:
-	~FfmpegSink();
+	FfmpegSink(std::string name, std::string url, VideoParams v, AudioParams a);
+	~FfmpegSink() override;
 
-	bool open(const std::string &url, const VideoParams &v, const AudioParams &a, std::string &error);
-	// Packets are dropped until the first video keyframe after (re)opening,
-	// so a viewer's decoder always starts on an IDR frame.
-	bool write(const Packet &p);
-	void close();
-	bool isOpen() const { return ctx_ != nullptr; }
-
-	void abort() { abort_ = true; }
-	void clearAbort() { abort_ = false; }
-	std::uint64_t bytesWritten() const { return bytes_; }
+	std::string name() const override { return name_; }
+	bool open(std::string &error) override;
+	bool write(const Packet &p) override;
+	void close() override;
+	bool isOpen() const override { return ctx_ != nullptr; }
+	void abort() override { abort_ = true; }
+	std::uint64_t bytesWritten() const override { return bytes_; }
 
 private:
 	static int interruptCallback(void *opaque);
 
+	std::string name_;
+	std::string url_;
+	VideoParams video_;
+	AudioParams audio_;
 	AVFormatContext *ctx_ = nullptr;
-	AVStream *video_ = nullptr;
-	AVStream *audio_ = nullptr;
+	AVStream *vst_ = nullptr;
+	AVStream *ast_ = nullptr;
 	bool headerWritten_ = false;
-	bool waitingForKeyframe_ = true;
 	std::atomic<bool> abort_{false};
 	std::atomic<std::uint64_t> bytes_{0};
 };
