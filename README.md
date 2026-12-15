@@ -103,7 +103,7 @@ configure time: add `-DSTREAMGUARD_WITH_WHISPER=ON`. At runtime, pick a ggml
 model (for example `ggml-base.en.bin` from the whisper.cpp project) in the
 settings.
 
-To build the installer, run `iscc /DAppVersion=0.2.0 /DStageDir=..\stage
+To build the installer, run `iscc /DAppVersion=0.3.0 /DStageDir=..\stage
 installer\streamguard.iss` after `cmake --install ... --prefix stage`. CI does
 this too (see [.github/workflows/build.yml](.github/workflows/build.yml)).
 

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(streamguard VERSION 0.2.1 LANGUAGES CXX)
+project(streamguard VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -98,6 +98,12 @@ if(STREAMGUARD_BUILD_PLUGIN)
     set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    # Released builds must run on any user's CPU, not just the build
+    # machine's: target the common AVX2 baseline instead of "native".
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+    set(GGML_FMA ON CACHE BOOL "" FORCE)
+    set(GGML_F16C ON CACHE BOOL "" FORCE)
     FetchContent_Declare(whisper
       URL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)

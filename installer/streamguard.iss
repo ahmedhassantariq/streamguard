@@ -3,7 +3,7 @@
 ; Build the plugin and stage it first:
 ;   cmake --install build_x64 --config RelWithDebInfo --prefix stage
 ; then:
-;   iscc /DAppVersion=0.2.0 /DStageDir=..\stage installer\streamguard.iss
+;   iscc /DAppVersion=0.3.0 /DStageDir=..\stage installer\streamguard.iss
 ;
 ; The installer puts the plugin into the OBS Studio folder it finds in the
 ; registry (or the one the user picks). Code signing happens outside this
@@ -11,7 +11,7 @@
 ; is configured).
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\stage"

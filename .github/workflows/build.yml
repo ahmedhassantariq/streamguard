@@ -91,6 +91,18 @@ jobs:
       - name: Stage
         run: cmake --install build_x64 --config RelWithDebInfo --prefix stage
 
+      - name: Build with speech recognition (whisper.cpp)
+        shell: pwsh
+        run: |
+          cmake -S . -B build_speech -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_PREFIX_PATH=C:/sgdeps/sdk;C:/sgdeps/deps;C:/sgdeps/qt6" -DFFMPEG_ROOT=C:/sgdeps/deps `
+            -DSTREAMGUARD_WITH_WHISPER=ON -DSTREAMGUARD_BUILD_TESTS=OFF
+          if ($LASTEXITCODE) { throw "configure failed" }
+          cmake --build build_speech --config RelWithDebInfo --parallel --target streamguard
+          if ($LASTEXITCODE) { throw "build failed" }
+          cmake --install build_speech --config RelWithDebInfo --prefix stage_speech
+          if ($LASTEXITCODE) { throw "install failed" }
+
       - name: Sign (when a certificate is configured)
         if: env.HAS_SIGNING_CERT == 'true'
         shell: pwsh
@@ -101,7 +113,7 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
-          & $signtool.FullName sign /f $pfx /p $env:SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 stage\obs-plugins\64bit\streamguard.dll
+          & $signtool.FullName sign /f $pfx /p $env:SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 stage\obs-plugins\64bit\streamguard.dll stage_speech\obs-plugins\64bit\streamguard.dll
           if ($LASTEXITCODE) { throw "signing failed" }
 
       - name: Installer and zip
@@ -112,6 +124,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" "/DStageDir=..\stage" /Odist installer\streamguard.iss
           if ($LASTEXITCODE) { throw "installer build failed" }
           Compress-Archive -Path stage\* -DestinationPath "dist\StreamGuard-$version-Windows-x64.zip"
+          Compress-Archive -Path stage_speech\* -DestinationPath "dist\StreamGuard-$version-Windows-x64-SpeechRecognition.zip"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -129,7 +142,7 @@ jobs:
         run: |
           sudo add-apt-repository -y ppa:obsproject/obs-studio
           sudo apt-get update
-          sudo apt-get install -y obs-studio ninja-build qt6-base-dev libsimde-dev \
+          sudo apt-get install -y obs-studio ninja-build qt6-base-dev libsimde-dev libcurl4-openssl-dev libxkbcommon-dev \
             libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev
       - run: cmake --preset linux-x64
       - run: cmake --build --preset linux-x64
