@@ -129,7 +129,7 @@ jobs:
         run: |
           sudo add-apt-repository -y ppa:obsproject/obs-studio
           sudo apt-get update
-          sudo apt-get install -y obs-studio ninja-build qt6-base-dev \
+          sudo apt-get install -y obs-studio ninja-build qt6-base-dev libsimde-dev \
             libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev
       - run: cmake --preset linux-x64
       - run: cmake --build --preset linux-x64
