@@ -100,8 +100,12 @@ jobs:
           if ($LASTEXITCODE) { throw "configure failed" }
           cmake --build build_speech --config RelWithDebInfo --parallel --target streamguard
           if ($LASTEXITCODE) { throw "build failed" }
-          cmake --install build_speech --config RelWithDebInfo --prefix stage_speech
-          if ($LASTEXITCODE) { throw "install failed" }
+          # Same package as the regular one, with the speech-enabled plugin.
+          # (whisper.cpp's own install rules would want libraries we link
+          # statically, so don't use cmake --install here.)
+          Copy-Item stage stage_speech -Recurse
+          Copy-Item build_speech\RelWithDebInfo\streamguard.dll stage_speech\obs-plugins\64bit\ -Force
+          Copy-Item build_speech\RelWithDebInfo\streamguard.pdb stage_speech\obs-plugins\64bit\ -Force
 
       - name: Sign (when a certificate is configured)
         if: env.HAS_SIGNING_CERT == 'true'
