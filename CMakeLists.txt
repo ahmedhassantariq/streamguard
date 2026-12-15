@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(streamguard VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(STREAMGUARD_BUILD_PLUGIN "Build the OBS plugin (needs libobs, obs-frontend-api, Qt 6, FFmpeg)" ON)
+option(STREAMGUARD_BUILD_TESTS "Build the core unit tests (no external dependencies)" ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+if(MSVC)
+  add_compile_options(/W4 /permissive- /utf-8)
+else()
+  add_compile_options(-Wall -Wextra)
+endif()
+
+# --- Core: delay buffer, edit model, output scheduler (pure C++20) ---------
+add_library(streamguard_core STATIC
+  src/core/types.hpp
+  src/core/clock.hpp
+  src/core/packet_buffer.hpp
+  src/core/packet_buffer.cpp
+  src/core/edit_list.hpp
+  src/core/edit_list.cpp
+  src/core/delay_engine.hpp
+  src/core/delay_engine.cpp)
+target_include_directories(streamguard_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set_target_properties(streamguard_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# --- Tests -------------------------------------------------------------------
+if(STREAMGUARD_BUILD_TESTS)
+  enable_testing()
+  add_executable(streamguard_tests tests/test_main.cpp tests/mini_test.hpp tests/sim_stream.hpp)
+  target_link_libraries(streamguard_tests PRIVATE streamguard_core)
+  target_include_directories(streamguard_tests PRIVATE tests)
+  add_test(NAME streamguard_core_tests COMMAND streamguard_tests)
+endif()
+
+# --- OBS plugin --------------------------------------------------------------
+if(STREAMGUARD_BUILD_PLUGIN)
+  find_package(libobs REQUIRED)
+  find_package(obs-frontend-api REQUIRED)
+  find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+  find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil)
+
+  add_library(streamguard MODULE
+    src/plugin/plugin-main.cpp
+    src/plugin/controller.hpp
+    src/plugin/controller.cpp
+    src/plugin/streamguard-output.cpp
+    src/plugin/ffmpeg-sink.hpp
+    src/plugin/ffmpeg-sink.cpp
+    src/plugin/timeline-widget.hpp
+    src/plugin/timeline-widget.cpp
+    src/plugin/moderation-dock.hpp
+    src/plugin/moderation-dock.cpp)
+
+  set_target_properties(streamguard PROPERTIES AUTOMOC ON PREFIX "")
+  target_compile_definitions(streamguard PRIVATE STREAMGUARD_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(streamguard PRIVATE
+    streamguard_core
+    OBS::libobs
+    OBS::obs-frontend-api
+    Qt6::Core
+    Qt6::Widgets
+    FFmpeg::avformat
+    FFmpeg::avcodec
+    FFmpeg::avutil)
+
+  # Layout OBS expects. On Windows, install into the OBS folder or a portable
+  # copy: <prefix>/obs-plugins/64bit/streamguard.dll and
+  # <prefix>/data/obs-plugins/streamguard/locale/*.ini
+  if(WIN32)
+    install(TARGETS streamguard LIBRARY DESTINATION obs-plugins/64bit RUNTIME DESTINATION obs-plugins/64bit)
+    install(FILES $<TARGET_PDB_FILE:streamguard> DESTINATION obs-plugins/64bit OPTIONAL CONFIGURATIONS Debug RelWithDebInfo)
+    install(DIRECTORY data/ DESTINATION data/obs-plugins/streamguard)
+  elseif(APPLE)
+    message(WARNING "macOS packaging is not set up yet (see docs/ROADMAP.md)")
+  else()
+    include(GNUInstallDirs)
+    install(TARGETS streamguard LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/obs-plugins")
+    install(DIRECTORY data/ DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/obs/obs-plugins/streamguard")
+  endif()
+endif()
