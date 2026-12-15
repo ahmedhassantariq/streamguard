@@ -48,10 +48,21 @@ key in *Settings → Hotkeys* ("StreamGuard: emergency cut").
 ### Delay and refill
 
 Every cut uses up its own length of delay: cut 5 s from a 30 s delay and the
-effective delay is 25 s (shown at the top). **Refill delay** buys it back.
-Viewers see your picture held, with silence, for the same length of time.
-Turn on *Settings → Moderation → Refill automatically* to do this after every
-cut.
+effective delay is 25 s (shown at the top). StreamGuard wins it back for you.
+Without re-encoding, the only way to add time is to show viewers something
+extra, so it holds the last picture with silence. Choose how in
+*Settings → Moderation → Win back delay after cuts*:
+
+- **Gradually, with short pauses** (default): 0.5 s pauses every 5 s until
+  the delay is back. They look like brief buffering. Both numbers can be
+  changed.
+- **Pause where the cut was**: viewers see a pause instead of a jump, and the
+  delay never shrinks.
+- **Only when I click Refill delay**: you decide when, with the **Refill
+  delay** button or its hotkey.
+
+Automatic refills aren't in the undo history. Undo a cut before it airs and
+its pause is withdrawn too.
 
 ## Flags and keyword rules
 
@@ -74,6 +85,14 @@ regex    = ^\d{3}-?\d{4}$
 - `words`: comma separated. `heck*` matches any word starting with "heck".
   Quoted text is a phrase.
 - `regex`: matched against each single word (lower case, punctuation removed).
+- `match = sounds-like`: compare by sound instead of spelling. Speech
+  recognition often mishears or misspells a word, especially outside English
+  ("कुत्ते के बच्चे" came out as "गुटी के मच्छे" in a test). With this
+  setting, a rule written in Roman letters ("kutte ke bacche") also matches
+  the Devanagari spelling and the usual slips (k/g, t/d, b/m, ch/chh, e/i,
+  u/o). Short words (under three sounds) still need their exact spelling.
+- The dock's **Heard:** line shows the recogniser's latest words. Use it to
+  see how it spells things in your language, and write rules to match.
 - `action = review` holds the content and lists it under *Flags awaiting a
   decision*, with a countdown to when it would air. Answer with **Allow**,
   **Cut**, **Mute** or **Bleep**, or use the hotkeys "cut all pending flags" /
@@ -86,14 +105,19 @@ regex    = ^\d{3}-?\d{4}$
 ### Speech recognition
 
 Builds with speech recognition transcribe your audio on your own machine
-(whisper.cpp) and apply the rules to the words. To use it:
+(whisper.cpp) and apply the rules to the words. It understands about 100
+languages. To use it:
 
-1. Download a model, for example `ggml-base.en.bin` (English, fast) or
-   `ggml-small.bin` (multilingual, more accurate), from the whisper.cpp
-   project.
-2. In *Settings → Keywords*, enable *Speech recognition*, pick the model, and
-   set the language.
-3. The dock shows the recogniser's status under the buttons.
+1. In *Settings → Keywords*, enable *Speech recognition*.
+2. Pick your **Language**, or *Auto-detect*.
+3. Pick a **Whisper model** and click **Download**. For languages other
+   than English use `small` or larger: `base` mishears them too often. Models come straight
+   from the whisper.cpp project and are checked before use. Models marked
+   *English only* understand only English; for any other language pick one
+   marked *All languages*. `base` is a good start, and `small` is more
+   accurate if your CPU keeps up. You can also pick a model file of your own.
+4. Add rules with words in your language. Rules match whole words.
+5. The dock shows the recogniser's status under the buttons.
 
 Recognition runs in 5-second windows every 2 seconds. Use a delay of at
 least 10 s, so flags arrive well before the content airs.
@@ -118,7 +142,8 @@ Most settings apply to the next stream you start.
 
 | Symptom | What to do |
 |---|---|
-| Plugin manager shows *streamguard* with an error, and the log says `LoadLibrary failed for '...streamguard.dll': The specified module could not be found` | The plugin was built for a different OBS release (each OBS release bundles its own FFmpeg). Install the StreamGuard release built for your OBS version. 0.2.1 and later target OBS 33. |
+| Plugin manager shows *streamguard* with an error, and the log says `LoadLibrary failed for '...streamguard.dll': The specified module could not be found` | The plugin was built for a different OBS release (each OBS release bundles its own FFmpeg). Install the StreamGuard release built for your OBS version. 0.3.0 and later target OBS 33. |
+| Go Live seems to do nothing / the stream stops after a minute | The server can't be reached. StreamGuard keeps buffering and retries every 2 s; the dock lists the destination as "reconnecting" with the reason, and after 60 s it stops and says why. |
 | "No stream service is configured" | Set a service and key in *Settings → Stream*, or add an extra destination. |
 | "Stop the regular OBS stream first" | OBS's own stream is running. Stop it; StreamGuard sends to the same place. |
 | "Could not create the encoders" | The chosen encoder isn't available (for example NVENC without an NVIDIA GPU). Pick another under *Settings → Stream*. |

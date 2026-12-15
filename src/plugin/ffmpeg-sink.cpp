@@ -8,6 +8,7 @@ extern "C" {
 #include <libavutil/mem.h>
 }
 
+#include <cerrno>
 #include <cstring>
 
 namespace sg {
@@ -31,6 +32,19 @@ std::string errStr(int code)
 	char buf[AV_ERROR_MAX_STRING_SIZE] = {};
 	av_strerror(code, buf, sizeof(buf));
 	return buf;
+}
+
+// Connection errors in words a streamer can act on.
+std::string connectError(int code)
+{
+	if (code == AVERROR(ECONNREFUSED) || code == AVERROR(ETIMEDOUT) || code == AVERROR(EHOSTUNREACH) ||
+	    code == AVERROR(ENETUNREACH))
+		return "the server can't be reached (is it running, and is the address right?)";
+	if (code == AVERROR(EIO) || code == AVERROR(ECONNRESET))
+		return "the server closed the connection (check the stream key)";
+	if (code == AVERROR_EXIT)
+		return "stopped";
+	return errStr(code);
 }
 
 constexpr AVRational kMicros{1, 1'000'000};
@@ -107,14 +121,14 @@ bool FfmpegSink::open(std::string &error)
 	r = avio_open2(&ctx_->pb, url.c_str(), AVIO_FLAG_WRITE, &ctx_->interrupt_callback, &opts);
 	av_dict_free(&opts);
 	if (r < 0) {
-		error = "Could not connect: " + errStr(r);
+		error = "Could not connect: " + connectError(r);
 		close();
 		return false;
 	}
 
 	r = avformat_write_header(ctx_, nullptr);
 	if (r < 0) {
-		error = "Could not start the stream: " + errStr(r);
+		error = "Could not start the stream: " + connectError(r);
 		close();
 		return false;
 	}

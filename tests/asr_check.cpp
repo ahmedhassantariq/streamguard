@@ -25,9 +25,10 @@ using namespace sg;
 int main(int argc, char **argv)
 {
 	if (argc < 4) {
-		std::fprintf(stderr, "usage: %s audio.f32le model.bin rules.ini\n", argv[0]);
+		std::fprintf(stderr, "usage: %s audio.f32le model.bin rules.ini [language|auto]\n", argv[0]);
 		return 2;
 	}
+	std::printf("recogniser knows %zu languages\n", Transcriber::languages().size());
 	std::ifstream in(argv[1], std::ios::binary);
 	std::vector<char> raw((std::istreambuf_iterator<char>(in)), {});
 	std::vector<float> pcm(raw.size() / sizeof(float));
@@ -85,10 +86,14 @@ int main(int argc, char **argv)
 	drain();
 
 	std::mutex mu;
+	LiveMatcher matcher;
 	int flagged = 0;
 	Transcriber t;
 	TranscriberConfig tc;
 	tc.modelPath = argv[2];
+	if (argc > 4)
+		tc.language = argv[4];
+	const bool realtime = argc > 5 && std::string(argv[5]) == "realtime";
 	tc.threads = 4;
 	const auto t0 = std::chrono::steady_clock::now();
 	if (!t.start(tc, 48000, 2, asc, [&](std::vector<Word> words) {
@@ -96,7 +101,7 @@ int main(int argc, char **argv)
 		    for (const Word &w : words)
 			    std::printf("  heard %6.2f-%6.2f s  %-14s (p=%.2f)\n", w.start / 1e6, w.end / 1e6, w.text.c_str(),
 					w.confidence);
-		    for (const Flag &fl : rules.match(words)) {
+		    for (const Flag &fl : matcher.push(rules, words)) {
 			    ++flagged;
 			    std::printf("  FLAG  %6.2f-%6.2f s  %-24s %s -> %s\n", fl.range.start / 1e6, fl.range.end / 1e6,
 					fl.label.c_str(), fl.source.c_str(),
@@ -109,11 +114,12 @@ int main(int argc, char **argv)
 		std::fprintf(stderr, "transcriber: %s\n", err.c_str());
 		return 4;
 	}
-	// Feed in real time-ish chunks, as a live encoder would.
+	// Feed in chunks: 10x real time by default, or at real time (as live)
+	// to see whether a model keeps up.
 	for (std::size_t i = 0; i < packets.size(); ++i) {
 		t.push(packets[i]);
 		if (i % 47 == 46)
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			std::this_thread::sleep_for(std::chrono::milliseconds(realtime ? 1000 : 100));
 	}
 	// Audio arrives here much faster than real time: give recognition time
 	// to work through every window (about a third of real time per pass).

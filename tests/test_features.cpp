@@ -558,6 +558,90 @@ TEST_CASE("Refill is undoable until its filler is queued; budget rules hold")
 	CHECK_EQ(r.engine.snapshot().effectiveDelay, 30 * kSecond);
 }
 
+TEST_CASE("Auto refill at the cut: viewers see a hold instead of a skip, delay never shrinks")
+{
+	StreamSpec spec;
+	spec.duration = 80 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::AtCut;
+	Runner r(c);
+	sg::EditResult cut;
+	Micros effLater = 0;
+	r.run(input, 75 * kSecond,
+	      {{25 * kSecond, [&] { cut = r.engine.addCut({15 * kSecond, 20 * kSecond}); }},
+	       {26 * kSecond, [&] { effLater = r.engine.snapshot().effectiveDelay; }}});
+	REQUIRE(cut.ok());
+	// Compensated as soon as the cut's end was known: 235 audio frames.
+	CHECK_EQ(effLater, 25 * kSecond + 235 * 21'333);
+	const auto s = r.engine.snapshot();
+	CHECK_EQ(s.effectiveDelay, 25 * kSecond + 235 * 21'333);
+	CHECK(!s.canUndo); // automatic refills stay out of the undo history
+	CHECK_EQ(countOriginal(r, TrackType::Video, 15 * kSecond, 20 * kSecond), 0u);
+	CHECK_EQ(countOriginal(r, TrackType::Audio, 15 * kSecond, 20 * kSecond), 0u);
+	CHECK_EQ(continuityErrors(r, TrackType::Video, 2 * 34 * kMillisecond), 0);
+	CHECK_EQ(continuityErrors(r, TrackType::Audio, 22 * kMillisecond), 0);
+	// The hold sits at the seam: content after the cut airs at its normal
+	// time again, and the frozen picture is from before the cut (14 s).
+	for (const Emitted *e : r.track(TrackType::Video))
+		if (e->original >= 20 * kSecond && e->original != 14 * kSecond)
+			CHECK(absd(e->packet.pts - (e->original + 13'333)) <= kMillisecond);
+	CHECK(countOriginal(r, TrackType::Video, 14 * kSecond, 14 * kSecond + 1) > 100u);
+}
+
+TEST_CASE("Auto refill at the cut is withdrawn when the cut is undone")
+{
+	StreamSpec spec;
+	spec.duration = 60 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::AtCut;
+	Runner r(c);
+	std::size_t editsBefore = 0;
+	r.run(input, 55 * kSecond,
+	      {{25 * kSecond, [&] { r.engine.addCut({15 * kSecond, 20 * kSecond}); }},
+	       {26 * kSecond, [&] {
+			editsBefore = r.engine.snapshot().cuts.size();
+			CHECK(r.engine.undo().ok());
+		}}});
+	CHECK_EQ(editsBefore, 2u); // the cut and its refill
+	const auto s = r.engine.snapshot();
+	CHECK_EQ(s.effectiveDelay, 30 * kSecond);
+	CHECK_EQ(s.fillerPackets, 0u);
+	CHECK_EQ(s.droppedPackets, 0u);
+}
+
+TEST_CASE("Gradual auto refill wins the delay back in short holds")
+{
+	StreamSpec spec;
+	spec.duration = 120 * kSecond;
+	const auto input = generate(spec);
+	auto c = cfg30(true);
+	c.refillMode = sg::RefillMode::Gradual;
+	c.refillChunk = 500 * kMillisecond;
+	c.refillInterval = 3 * kSecond;
+	Runner r(c);
+	Micros effAt40 = 0;
+	std::size_t insertsAt40 = 0;
+	r.run(input, 115 * kSecond,
+	      {{25 * kSecond, [&] { r.engine.addCut({15 * kSecond, 17 * kSecond}); }},
+	       {40 * kSecond, [&] {
+			const auto s = r.engine.snapshot();
+			effAt40 = s.effectiveDelay;
+			for (const auto &e : s.cuts)
+				insertsAt40 += e.kind == sg::EditKind::Insert;
+		}}});
+	// 2 s back in 4 holds of ~0.5 s, one every 3 s: done well before 40 s.
+	CHECK(effAt40 >= 30 * kSecond);
+	CHECK(effAt40 < 30 * kSecond + 4 * 21'333 + 1);
+	const auto s = r.engine.snapshot();
+	CHECK(s.effectiveDelay >= 30 * kSecond);
+	CHECK(s.fillerPackets > 4u * (15 + 23));
+	CHECK_EQ(continuityErrors(r, TrackType::Video, 2 * 34 * kMillisecond), 0);
+	CHECK_EQ(continuityErrors(r, TrackType::Audio, 22 * kMillisecond), 0);
+	(void)insertsAt40;
+}
+
 // --- Memory -----------------------------------------------------------------------
 
 TEST_CASE("Disk spill: identical output, bounded RAM, files cleaned up")
@@ -692,6 +776,76 @@ regex = ^fr[i1]ck$
 	std::string bad;
 	sg::RuleSet::parse("[x]\naction = explode\nregex = (\nfoo\n", &bad);
 	CHECK(bad.find("line 2") != std::string::npos);
+}
+
+TEST_CASE("Sounds-like keys: Roman and Devanagari agree, recognition slips forgiven")
+{
+	using sg::RuleSet;
+	auto same = [](const char *a, const char *b) { return RuleSet::phoneticKey(a) == RuleSet::phoneticKey(b); };
+	CHECK(RuleSet::phoneticKey("kutte") == std::string("KTi"));
+	CHECK(same("kutte", "कुत्ते"));
+	CHECK(same("kutti", "गुटी"));      // k/g, t/T, e/i
+	CHECK(same("bache", "मच्छे"));     // b/m, ch/chh
+	CHECK(same("bacche", "बच्चे"));
+	CHECK(same("madarchod", "मादरचोद"));
+	CHECK(same("behenchod", "भेनचोद"));
+	CHECK(same("chutiya", "चूतिया"));
+	CHECK(same("kaminey", "कमीने"));
+	CHECK(same("bhosdike", "भोसड़ीके"));
+	// ... but different words stay different.
+	CHECK(!same("gandu", "ganda"));   // dirty
+	CHECK(!same("harami", "राम"));
+	CHECK(!same("chutiya", "छोटा"));  // small
+	// Punctuation that sticks to Devanagari words is ignored.
+	CHECK(RuleSet::normalise("बच्चे।") == RuleSet::normalise("बच्चे"));
+}
+
+TEST_CASE("Sounds-like rules catch misheard and merged words; exact rules don't")
+{
+	auto w = [](const char *t, double s) {
+		return sg::Word{t, static_cast<Micros>(s * 1e6), static_cast<Micros>((s + 0.3) * 1e6), 0.5f};
+	};
+	const auto fuzzy = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = \"kutti ke bache\", chutiy*\n");
+	const auto exact = sg::RuleSet::parse("[hi]\naction = bleep\nwords = \"kutti ke bache\"\n");
+	// What the small model actually wrote for "kutti ke bache" in a test.
+	const std::vector<sg::Word> heard{w("और", 1.0), w("गुटी", 1.3), w("के", 1.6), w("मच्छे", 1.9), w("यें", 2.2)};
+	auto f = fuzzy.match(heard);
+	REQUIRE(f.size() == 1u);
+	CHECK(f[0].label == std::string("गुटी के मच्छे"));
+	CHECK(exact.match(heard).empty());
+	// Merged by the recogniser.
+	CHECK_EQ(fuzzy.match({w("कुत्तीके", 1.0), w("बच्चे", 1.4)}).size(), 1u);
+	// Prefix: chutiy* catches chutiye / चूतिया, not छोटा.
+	CHECK_EQ(fuzzy.match({w("चूतिया", 1.0)}).size(), 1u);
+	CHECK_EQ(fuzzy.match({w("chutiye", 1.0)}).size(), 1u);
+	CHECK(fuzzy.match({w("छोटा", 1.0), w("बच्चा", 1.3)}).empty());
+	// Ordinary speech doesn't trigger it.
+	CHECK(fuzzy.match({w("गंदे", 1.0), w("के", 1.3), w("बच्चे", 1.6)}).empty());
+	CHECK(fuzzy.match({w("कुत्ता", 1.0), w("भौंकता", 1.3), w("है", 1.6)}).empty());
+	// A single-word rule never spans two words: "kamina" vs "काम ना" (don't work).
+	const auto single = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = kamina\n");
+	CHECK(single.match({w("काम", 1.0), w("ना", 1.3), w("करो", 1.6)}).empty());
+	CHECK_EQ(single.match({w("कमीना", 1.0)}).size(), 1u);
+}
+
+TEST_CASE("Live matching: phrases split across recognition passes are caught once")
+{
+	auto w = [](const char *t, double s, double e) {
+		return sg::Word{t, static_cast<Micros>(s * 1e6), static_cast<Micros>(e * 1e6), 0.5f};
+	};
+	const auto rules = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = \"kutti ke bache\"\n");
+	sg::LiveMatcher m;
+	// What two overlapping passes actually reported at 28 s in a test: the
+	// first ends mid-phrase; the second re-hears the first word differently
+	// and drops the repeated "के" (already reported).
+	CHECK(m.push(rules, {w("गडियान्सा", 25.78, 27.48), w("कुटी", 27.80, 28.08), w("के", 28.22, 28.26)}).empty());
+	auto f = m.push(rules, {w("गुटी", 27.80, 28.08), w("मिच्छे", 28.38, 28.98)});
+	REQUIRE(f.size() == 1u);
+	CHECK(f[0].label == std::string("गुटी के मिच्छे"));
+	// The next pass hears it again: not reported twice.
+	CHECK(m.push(rules, {w("गुटी", 27.81, 28.08), w("के", 28.20, 28.26), w("मिच्छे", 28.38, 28.98)}).empty());
+	// A new occurrence later is.
+	CHECK_EQ(m.push(rules, {w("कुटी", 39.0, 39.3), w("के", 39.4, 39.5), w("मिच्छे", 39.6, 40.0)}).size(), 1u);
 }
 
 TEST_CASE("Keyword rules drive the engine end to end")

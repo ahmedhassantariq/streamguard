@@ -20,7 +20,7 @@ struct TranscriberConfig {
 	std::string language = "en";
 	int threads = 4;
 	Micros window = 5 * kSecond; // audio per recognition pass
-	Micros step = 2 * kSecond;   // new audio between passes
+	Micros step = 3 * kSecond;   // new audio between passes (each pass must finish within it)
 	bool useGpu = true;
 };
 
@@ -35,6 +35,10 @@ public:
 
 	// True if this build includes whisper.cpp.
 	static bool available();
+	// Languages the recogniser knows: (code, English name), e.g. ("de", "german").
+	static std::vector<std::pair<std::string, std::string>> languages();
+	// Where whisper's own warnings and errors go (default: stderr).
+	static void setLogger(std::function<void(const char *)> log);
 
 	bool start(const TranscriberConfig &cfg, int sampleRate, int channels, std::vector<std::uint8_t> aacConfig,
 		   WordsCallback onWords, std::string &error);

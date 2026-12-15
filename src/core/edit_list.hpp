@@ -71,6 +71,10 @@ public:
 
 	CutId add(Cut c);    // assigns c.id, activates, records history
 	bool remove(CutId id); // deactivates, records history
+	// Edits the engine makes on its own (automatic refills): active like any
+	// other, but outside the undo/redo history.
+	CutId addSilent(Cut c);
+	bool removeSilent(CutId id);
 
 	std::optional<Command> undoTop() const;
 	std::optional<Command> redoTop() const;

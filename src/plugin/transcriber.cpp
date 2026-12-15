@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -50,6 +51,38 @@ whisper_alignment_heads_preset alignmentPreset(std::string path)
 }
 #endif
 } // namespace
+
+namespace {
+std::function<void(const char *)> &logger()
+{
+	static std::function<void(const char *)> l;
+	return l;
+}
+} // namespace
+
+void Transcriber::setLogger(std::function<void(const char *)> log)
+{
+	logger() = std::move(log);
+#ifdef STREAMGUARD_HAVE_WHISPER
+	whisper_log_set(
+		[](enum ggml_log_level level, const char *text, void *) {
+			if (level >= GGML_LOG_LEVEL_WARN && logger())
+				logger()(text);
+		},
+		nullptr);
+#endif
+}
+
+std::vector<std::pair<std::string, std::string>> Transcriber::languages()
+{
+	std::vector<std::pair<std::string, std::string>> out;
+#ifdef STREAMGUARD_HAVE_WHISPER
+	for (int i = 0; i <= whisper_lang_max_id(); ++i)
+		if (const char *code = whisper_lang_str(i))
+			out.emplace_back(code, whisper_lang_str_full(i) ? whisper_lang_str_full(i) : code);
+#endif
+	return out;
+}
 
 bool Transcriber::available()
 {
@@ -108,7 +141,9 @@ bool Transcriber::start(const TranscriberConfig &cfg, int sampleRate, int channe
 	{
 		std::lock_guard lk(mu_);
 		queue_.clear();
-		status_ = "listening";
+		const std::string model = cfg.modelPath.substr(cfg.modelPath.find_last_of("/\\") + 1);
+		status_ = "listening (" + model + ", " + (cfg.language.empty() ? "en" : cfg.language) +
+			  (cp.dtw_token_timestamps ? ", precise word timing)" : ", approximate word timing)");
 	}
 	running_ = true;
 	thread_ = std::thread(&Transcriber::run, this);
@@ -163,6 +198,13 @@ void Transcriber::run()
 	Micros pcmStart = 0;
 	std::deque<std::pair<std::string, Micros>> recent; // words already reported
 	const bool debug = std::getenv("STREAMGUARD_ASR_DEBUG") != nullptr;
+	// Smaller models place words later. Measured against known word times
+	// (tests/asr_check.cpp): tiny ~450 ms late, base and up ~200 ms (which
+	// the rules' default 350 ms lead covers). Move tiny's words earlier.
+	std::string modelName = cfg_.modelPath.substr(cfg_.modelPath.find_last_of("/\\") + 1);
+	for (char &c : modelName)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	const Micros lead = modelName.find("tiny") != std::string::npos ? 300 * kMillisecond : 0;
 
 	whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
 	wp.n_threads = std::max(1, cfg_.threads);
@@ -175,6 +217,16 @@ void Transcriber::run()
 	wp.print_special = false;
 	wp.print_timestamps = false;
 	wp.suppress_blank = true;
+	// Whisper encodes 30 s of audio per pass unless told otherwise; our
+	// windows are 5 s, so limit the encoder to them (50 frames per second,
+	// plus a little room). Several times faster, which decides whether the
+	// larger, more accurate models keep up live.
+	wp.audio_ctx = std::min(1500, static_cast<int>(cfg_.window * 50 / kSecond) + 64);
+	// Live use needs a predictable pass time: no re-decoding at higher
+	// temperatures when unsure (it can take 10x longer and tends to loop),
+	// and no more tokens than 5 s of speech can hold.
+	wp.temperature_inc = 0.0f;
+	wp.max_tokens = 64;
 
 	while (running_) {
 		std::deque<Packet> batch;
@@ -208,7 +260,11 @@ void Transcriber::run()
 			const std::size_t n = windowSamples;
 			const Micros windowStart = pcmStart;
 			const Micros windowEnd = pcmStart + samplesToMicros(n);
-			if (whisper_full(ctx, wp, pcm.data(), static_cast<int>(n)) != 0) {
+			const auto passStart = std::chrono::steady_clock::now();
+			const int rc = whisper_full(ctx, wp, pcm.data(), static_cast<int>(n));
+			const double passSecs =
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - passStart).count();
+			if (rc != 0) {
 				std::lock_guard lk(mu_);
 				status_ = "recognition failed";
 			} else {
@@ -241,7 +297,8 @@ void Transcriber::run()
 				// touching the end of the window to the next pass (they may
 				// be cut off there).
 				if (debug) {
-					std::fprintf(stderr, "[asr] window %.2f-%.2f s:", windowStart / 1e6, windowEnd / 1e6);
+					std::fprintf(stderr, "[asr] window %.2f-%.2f s (%.2f s to recognise):", windowStart / 1e6,
+						     windowEnd / 1e6, passSecs);
 					for (const Word &w : words)
 						std::fprintf(stderr, " %s@%.2f-%.2f", w.text.c_str(), w.start / 1e6, w.end / 1e6);
 					std::fprintf(stderr, "\n");
@@ -255,6 +312,7 @@ void Transcriber::run()
 				for (Word &w : words) {
 					if (w.end > windowEnd - 300 * kMillisecond)
 						continue;
+					w.start = std::max(windowStart, w.start - lead);
 					while (!w.text.empty() && w.text.front() == ' ')
 						w.text.erase(w.text.begin());
 					const std::string norm = RuleSet::normalise(w.text);

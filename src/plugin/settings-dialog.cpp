@@ -15,7 +15,12 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QProgressBar>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <filesystem>
 
 namespace sg {
 
@@ -44,6 +49,14 @@ const char *kRulesTemplate = R"(# One section per category. Matching words are f
 # action = bleep
 # pad_ms = 150
 # words = darn, heck*, "oh no"
+#
+# Other languages: write words as you would type them. With
+# "match = sounds-like" a Roman spelling also matches Devanagari and the
+# usual mishearings (k/g, t/d, b/m, ch/chh, e/i, u/o):
+# [hindi]
+# action = bleep
+# match = sounds-like
+# words = "kutte ke bacche", madarchod, chutiy*
 #
 # [personal-info]
 # action = review
@@ -108,9 +121,25 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	failSafe_->setCurrentIndex(failSafe_->findData(s.failSafe));
 	mf->addRow(T("StreamGuard.Settings.FailSafe"), failSafe_);
 	mf->addRow(T("StreamGuard.Settings.MaxHold"), maxHold_ = spin(mod, 0, 60, s.maxHoldSeconds, " s"));
-	autoRefill_ = new QCheckBox(T("StreamGuard.Settings.AutoRefillHint"), mod);
-	autoRefill_->setChecked(s.autoRefill);
-	mf->addRow(T("StreamGuard.Settings.AutoRefill"), autoRefill_);
+	refillMode_ = new QComboBox(mod);
+	refillMode_->addItem(T("StreamGuard.Refill.Gradual"), static_cast<int>(RefillMode::Gradual));
+	refillMode_->addItem(T("StreamGuard.Refill.AtCut"), static_cast<int>(RefillMode::AtCut));
+	refillMode_->addItem(T("StreamGuard.Refill.Manual"), static_cast<int>(RefillMode::Manual));
+	refillMode_->setCurrentIndex(std::max(0, refillMode_->findData(s.refillMode)));
+	refillMode_->setToolTip(T("StreamGuard.Refill.Tip"));
+	mf->addRow(T("StreamGuard.Settings.Refill"), refillMode_);
+	refillChunk_ = spin(mod, 100, 5000, s.refillChunkMs, " ms");
+	refillChunk_->setSingleStep(100);
+	mf->addRow(T("StreamGuard.Settings.RefillChunk"), refillChunk_);
+	refillInterval_ = spin(mod, 1, 120, s.refillIntervalSec, " s");
+	mf->addRow(T("StreamGuard.Settings.RefillInterval"), refillInterval_);
+	auto gradualOnly = [this] {
+		const bool g = refillMode_->currentData().toInt() == static_cast<int>(RefillMode::Gradual);
+		refillChunk_->setEnabled(g);
+		refillInterval_->setEnabled(g);
+	};
+	connect(refillMode_, &QComboBox::currentIndexChanged, this, gradualOnly);
+	gradualOnly();
 	tabs->addTab(mod, T("StreamGuard.Settings.TabModeration"));
 
 	// --- Keywords -----------------------------------------------------------
@@ -133,15 +162,62 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 		asrEnabled_->setText(T("StreamGuard.Asr.Unavailable"));
 	}
 	af->addRow(T("StreamGuard.Settings.Asr"), asrEnabled_);
+	// Language: everything the recogniser knows, plus auto-detection.
+	asrLanguage_ = new QComboBox(kw);
+	asrLanguage_->addItem(T("StreamGuard.Settings.AsrAutoLanguage"), QString("auto"));
+	auto langs = Transcriber::languages();
+	std::sort(langs.begin(), langs.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
+	for (const auto &[code, name] : langs) {
+		QString label = QString::fromStdString(name);
+		if (!label.isEmpty())
+			label[0] = label[0].toUpper();
+		asrLanguage_->addItem(QString("%1 (%2)").arg(label, QString::fromStdString(code)), QString::fromStdString(code));
+	}
+	const QString curLang = QString::fromStdString(s.asrLanguage.empty() ? "en" : s.asrLanguage);
+	if (asrLanguage_->findData(curLang) < 0)
+		asrLanguage_->addItem(curLang, curLang);
+	asrLanguage_->setCurrentIndex(asrLanguage_->findData(curLang));
+	af->addRow(T("StreamGuard.Settings.AsrLanguage"), asrLanguage_);
+
+	// Model: the official catalog (downloadable here) or a file of your own.
+	asrModelPick_ = new QComboBox(kw);
+	for (const SpeechModel &m : speechModels())
+		asrModelPick_->addItem(QString(), QString::fromUtf8(m.id));
+	asrModelPick_->addItem(T("StreamGuard.Settings.AsrCustomModel"), QString("custom"));
+	af->addRow(T("StreamGuard.Settings.AsrModel"), asrModelPick_);
 	auto *modelRow = new QHBoxLayout;
 	asrModel_ = new QLineEdit(QString::fromStdString(s.asrModelPath), kw);
 	asrModel_->setPlaceholderText("ggml-base.en.bin");
 	auto *browse = new QPushButton(T("StreamGuard.Settings.Browse"), kw);
 	modelRow->addWidget(asrModel_, 1);
 	modelRow->addWidget(browse);
-	af->addRow(T("StreamGuard.Settings.AsrModel"), modelRow);
-	asrLanguage_ = new QLineEdit(QString::fromStdString(s.asrLanguage), kw);
-	af->addRow(T("StreamGuard.Settings.AsrLanguage"), asrLanguage_);
+	af->addRow(QString(), modelRow);
+	auto *dlRow = new QHBoxLayout;
+	downloadButton_ = new QPushButton(T("StreamGuard.Settings.Download"), kw);
+	downloadProgress_ = new QProgressBar(kw);
+	downloadProgress_->setTextVisible(true);
+	downloadProgress_->hide();
+	dlRow->addWidget(downloadButton_);
+	dlRow->addWidget(downloadProgress_, 1);
+	af->addRow(QString(), dlRow);
+	modelStatus_ = new QLabel(kw);
+	modelStatus_->setWordWrap(true);
+	af->addRow(QString(), modelStatus_);
+	if (const SpeechModel *m = speechModelForPath(s.asrModelPath))
+		asrModelPick_->setCurrentIndex(asrModelPick_->findData(QString::fromUtf8(m->id)));
+	else if (!s.asrModelPath.empty())
+		asrModelPick_->setCurrentIndex(asrModelPick_->findData(QString("custom")));
+	else
+		asrModelPick_->setCurrentIndex(asrModelPick_->findData(QString("base")));
+	downloadTimer_ = new QTimer(this);
+	downloadTimer_->setInterval(200);
+	connect(downloadTimer_, &QTimer::timeout, this, &SettingsDialog::pollDownload);
+	connect(asrModelPick_, &QComboBox::currentIndexChanged, this, &SettingsDialog::modelPicked);
+	connect(asrLanguage_, &QComboBox::currentIndexChanged, this, &SettingsDialog::updateModelStatus);
+	connect(downloadButton_, &QPushButton::clicked, this, &SettingsDialog::downloadModel);
+	connect(asrModel_, &QLineEdit::textChanged, this, &SettingsDialog::updateModelStatus);
+	refreshModelList();
+	modelPicked();
 	af->addRow(T("StreamGuard.Settings.AsrThreads"), asrThreads_ = spin(kw, 1, 32, s.asrThreads));
 	kl->addLayout(af);
 	tabs->addTab(kw, T("StreamGuard.Settings.TabKeywords"));
@@ -188,6 +264,125 @@ void SettingsDialog::checkRules()
 		rulesStatus_->setText(T("StreamGuard.Settings.RulesOk").arg(rs.rules().size()));
 }
 
+std::string SettingsDialog::modelsDir()
+{
+	char *p = obs_module_config_path("models");
+	std::string dir = p ? p : "";
+	bfree(p);
+	return dir;
+}
+
+void SettingsDialog::refreshModelList()
+{
+	namespace fs = std::filesystem;
+	const std::string dir = modelsDir();
+	for (int i = 0; i < asrModelPick_->count(); ++i) {
+		const SpeechModel *m = findSpeechModel(asrModelPick_->itemData(i).toString().toStdString());
+		if (!m)
+			continue;
+		const std::string file = dir + "/" + speechModelFile(*m);
+		std::error_code ec;
+		const bool have = fs::exists(fs::path(std::u8string(file.begin(), file.end())), ec);
+		asrModelPick_->setItemText(i, QString("%1  -  %2 (%3)%4")
+						      .arg(QString::fromUtf8(m->id), QString::fromUtf8(m->description),
+							   QString::fromUtf8(m->size),
+							   have ? "  " + T("StreamGuard.Settings.Downloaded") : QString()));
+	}
+}
+
+void SettingsDialog::modelPicked()
+{
+	const QString id = asrModelPick_->currentData().toString();
+	const bool custom = id == "custom";
+	asrModel_->setEnabled(custom);
+	if (const SpeechModel *m = findSpeechModel(id.toStdString()))
+		asrModel_->setText(QString::fromUtf8((modelsDir() + "/" + speechModelFile(*m)).c_str()));
+	updateModelStatus();
+}
+
+void SettingsDialog::updateModelStatus()
+{
+	namespace fs = std::filesystem;
+	const bool busy = downloader_.state() == ModelDownloader::State::Downloading ||
+			  downloader_.state() == ModelDownloader::State::Verifying;
+	const SpeechModel *m = findSpeechModel(asrModelPick_->currentData().toString().toStdString());
+	const std::string path = asrModel_->text().trimmed().toStdString();
+	std::error_code ec;
+	const bool have = !path.empty() && fs::exists(fs::path(std::u8string(path.begin(), path.end())), ec);
+	downloadButton_->setVisible(m != nullptr);
+	downloadButton_->setText(busy ? T("StreamGuard.Settings.CancelDownload")
+				      : have ? T("StreamGuard.Settings.Redownload")
+					     : T("StreamGuard.Settings.Download"));
+	QStringList notes;
+	if (busy)
+		return;
+	if (!have)
+		notes << T(m ? "StreamGuard.Settings.ModelMissing" : "StreamGuard.Settings.ModelPickFile");
+	const QString lang = asrLanguage_->currentData().toString();
+	if (m && m->englishOnly && lang != "en")
+		notes << "<span style='color:#ffc000'>" + T("StreamGuard.Settings.ModelEnglishOnly") + "</span>";
+	modelStatus_->setText(notes.join("<br>"));
+}
+
+void SettingsDialog::downloadModel()
+{
+	const auto st = downloader_.state();
+	if (st == ModelDownloader::State::Downloading || st == ModelDownloader::State::Verifying) {
+		downloader_.cancel();
+		return;
+	}
+	const SpeechModel *m = findSpeechModel(asrModelPick_->currentData().toString().toStdString());
+	if (!m)
+		return;
+	const std::string dest = modelsDir() + "/" + speechModelFile(*m);
+	downloader_.start(speechModelUrl(*m), dest, m->sha1);
+	downloadProgress_->setRange(0, 0);
+	downloadProgress_->show();
+	asrModelPick_->setEnabled(false);
+	modelStatus_->setText(T("StreamGuard.Settings.Downloading").arg(QString::fromUtf8(m->id)));
+	downloadTimer_->start();
+	updateModelStatus();
+}
+
+void SettingsDialog::pollDownload()
+{
+	const auto st = downloader_.state();
+	const double mb = static_cast<double>(downloader_.received()) / (1024.0 * 1024.0);
+	if (st == ModelDownloader::State::Downloading) {
+		if (downloader_.total()) {
+			downloadProgress_->setRange(0, 1000);
+			downloadProgress_->setValue(static_cast<int>(downloader_.received() * 1000 / downloader_.total()));
+			downloadProgress_->setFormat(QString("%1 / %2 MB")
+							     .arg(mb, 0, 'f', 0)
+							     .arg(static_cast<double>(downloader_.total()) / (1024.0 * 1024.0), 0, 'f', 0));
+		}
+		return;
+	}
+	if (st == ModelDownloader::State::Verifying) {
+		downloadProgress_->setRange(0, 0);
+		modelStatus_->setText(T("StreamGuard.Settings.Verifying"));
+		return;
+	}
+	downloadTimer_->stop();
+	downloader_.wait();
+	downloadProgress_->hide();
+	asrModelPick_->setEnabled(true);
+	refreshModelList();
+	modelPicked();
+	if (st == ModelDownloader::State::Done)
+		modelStatus_->setText(T("StreamGuard.Settings.DownloadDone"));
+	else if (st == ModelDownloader::State::Failed)
+		modelStatus_->setText("<span style='color:#ff6060'>" +
+				      T("StreamGuard.Settings.DownloadFailed").arg(QString::fromStdString(downloader_.error()).toHtmlEscaped()) +
+				      "</span>");
+}
+
+void SettingsDialog::reject()
+{
+	downloader_.cancel();
+	QDialog::reject();
+}
+
 void SettingsDialog::browseModel()
 {
 	const QString f = QFileDialog::getOpenFileName(this, T("StreamGuard.Settings.AsrModel"), asrModel_->text(),
@@ -205,6 +400,11 @@ void SettingsDialog::browseSpill()
 
 void SettingsDialog::accept()
 {
+	const auto dl = downloader_.state();
+	if ((dl == ModelDownloader::State::Downloading || dl == ModelDownloader::State::Verifying) &&
+	    QMessageBox::question(this, windowTitle(), T("StreamGuard.Settings.DownloadRunning")) != QMessageBox::Yes)
+		return;
+	downloader_.cancel();
 	std::string err;
 	RuleSet::parse(rules_->toPlainText().toStdString(), &err);
 	if (!err.empty() &&
@@ -227,7 +427,9 @@ void SettingsDialog::accept()
 	s.gatePolicy = gatePolicy_->currentData().toInt();
 	s.failSafe = failSafe_->currentData().toInt();
 	s.maxHoldSeconds = maxHold_->value();
-	s.autoRefill = autoRefill_->isChecked();
+	s.refillMode = refillMode_->currentData().toInt();
+	s.refillChunkMs = refillChunk_->value();
+	s.refillIntervalSec = refillInterval_->value();
 	s.ramLimitMB = ramLimit_->value();
 	s.spillDir = spillDir_->text().trimmed().toStdString();
 	s.maxBufferMB = maxBuffer_->value();
@@ -236,7 +438,7 @@ void SettingsDialog::accept()
 	s.rulesText = rules == QString::fromUtf8(kRulesTemplate) ? std::string() : rules.toStdString();
 	s.asrEnabled = asrEnabled_->isChecked();
 	s.asrModelPath = asrModel_->text().trimmed().toStdString();
-	s.asrLanguage = asrLanguage_->text().trimmed().toStdString();
+	s.asrLanguage = asrLanguage_->currentData().toString().toStdString();
 	s.asrThreads = asrThreads_->value();
 	c.setSettings(s);
 	QDialog::accept();

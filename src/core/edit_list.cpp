@@ -43,6 +43,24 @@ CutId EditList::add(Cut c)
 	return id;
 }
 
+CutId EditList::addSilent(Cut c)
+{
+	c.id = nextId_++;
+	const CutId id = c.id;
+	cuts_[id] = std::move(c);
+	active_.insert(id);
+	return id;
+}
+
+bool EditList::removeSilent(CutId id)
+{
+	if (!active_.count(id))
+		return false;
+	active_.erase(id);
+	cuts_.erase(id);
+	return true;
+}
+
 bool EditList::remove(CutId id)
 {
 	if (!active_.count(id))

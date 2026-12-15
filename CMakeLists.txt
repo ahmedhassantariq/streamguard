@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(streamguard VERSION 0.2.1 LANGUAGES CXX)
+project(streamguard VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +55,7 @@ if(STREAMGUARD_BUILD_PLUGIN)
   find_package(obs-frontend-api REQUIRED)
   find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
   find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil swresample swscale)
+  find_package(CURL REQUIRED) # OBS ships libcurl; used to download speech models
 
   add_library(streamguard MODULE
     src/plugin/plugin-main.cpp
@@ -69,6 +70,8 @@ if(STREAMGUARD_BUILD_PLUGIN)
     src/plugin/transcriber.cpp
     src/plugin/settings-dialog.hpp
     src/plugin/settings-dialog.cpp
+    src/plugin/model-downloader.hpp
+    src/plugin/model-downloader.cpp
     src/plugin/timeline-widget.hpp
     src/plugin/timeline-widget.cpp
     src/plugin/moderation-dock.hpp
@@ -86,7 +89,8 @@ if(STREAMGUARD_BUILD_PLUGIN)
     FFmpeg::avcodec
     FFmpeg::avutil
     FFmpeg::swresample
-    FFmpeg::swscale)
+    FFmpeg::swscale
+    CURL::libcurl)
 
   if(STREAMGUARD_WITH_WHISPER)
     include(FetchContent)
@@ -94,6 +98,12 @@ if(STREAMGUARD_BUILD_PLUGIN)
     set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    # Released builds must run on any user's CPU, not just the build
+    # machine's: target the common AVX2 baseline instead of "native".
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+    set(GGML_FMA ON CACHE BOOL "" FORCE)
+    set(GGML_F16C ON CACHE BOOL "" FORCE)
     FetchContent_Declare(whisper
       URL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
@@ -117,6 +127,11 @@ if(STREAMGUARD_BUILD_PLUGIN)
       FFmpeg::avcodec FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale)
     target_include_directories(streamguard_av_tests PRIVATE tests "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME streamguard_av_tests COMMAND streamguard_av_tests)
+
+    # Manual check of the speech-model downloader against the real server.
+    add_executable(streamguard_model_fetch tests/model_fetch.cpp src/plugin/model-downloader.cpp)
+    target_link_libraries(streamguard_model_fetch PRIVATE Qt6::Core CURL::libcurl)
+    target_include_directories(streamguard_model_fetch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
     # Manual end-to-end check against a real RTMP ingest (see tests/rtmp_e2e_check.py).
     add_executable(streamguard_rtmp_e2e tests/rtmp_e2e.cpp src/plugin/av-tools.cpp src/plugin/ffmpeg-sink.cpp)
