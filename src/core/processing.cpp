@@ -1,5 +1,6 @@
 #include "processing.hpp"
 
+#include <algorithm>
 #include <map>
 
 namespace sg {
@@ -48,6 +49,15 @@ std::vector<Packet> processFreeze(const ProcessingJob &job)
 				break;
 			}
 	}
+	// Every copy is an intra frame, which decoders output in decode order:
+	// hand out the range's presentation times in ascending order so the
+	// frozen frames are also presented in order (B-frame streams).
+	std::vector<Micros> pts;
+	for (const Packet &p : job.packets)
+		if (p.isVideo())
+			pts.push_back(p.pts);
+	std::sort(pts.begin(), pts.end());
+	std::size_t i = 0;
 	for (const Packet &p : job.packets) {
 		if (!p.isVideo()) {
 			if (maskHas(job.tracks, TrackType::Audio))
@@ -57,6 +67,7 @@ std::vector<Packet> processFreeze(const ProcessingJob &job)
 		Packet q = p;
 		if (still)
 			q.data = still->data;
+		q.pts = std::max(pts[i++], p.dts);
 		// Only the first frame is flagged: the keyframe index stays as it was.
 		q.keyframe = p.pts == job.start.pts && p.dts == job.start.dts;
 		out.push_back(std::move(q));
@@ -84,9 +95,9 @@ std::vector<Packet> makeFreezeFiller(const FillerRequest &req)
 		return out;
 	if (req.lastKeyframe && req.lastKeyframe->data) {
 		const Micros step = req.frameInterval > 0 ? req.frameInterval : 33'333;
-		// The last frame must decode before the live stream resumes.
-		const Micros limit = req.duration;
-		for (Micros t = 0; t < limit; t += step) {
+		// Leave at least one frame interval before the live stream resumes,
+		// so no two frames share a slot at constant frame rate.
+		for (Micros t = 0; t == 0 || t + step <= req.duration; t += step) {
 			Packet p = *req.lastKeyframe;
 			p.dts = t;
 			p.pts = t + req.reorderDelay;

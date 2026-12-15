@@ -89,6 +89,14 @@ std::vector<Packet> PacketBuffer::copyIf(const std::function<bool(const Packet &
 	return out;
 }
 
+std::optional<Micros> PacketBuffer::firstPts(const std::function<bool(const Packet &)> &pred) const
+{
+	for (const Packet &p : q_)
+		if (pred(p))
+			return p.pts;
+	return std::nullopt;
+}
+
 std::vector<Packet> PacketBuffer::splice(const std::function<bool(const Packet &)> &remove, std::vector<Packet> insert)
 {
 	std::vector<Packet> removed;

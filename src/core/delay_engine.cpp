@@ -445,7 +445,16 @@ void DelayEngine::generateFiller(const Edit &ins)
 {
 	filled_.insert(ins.id);
 	const auto [sv, tv] = shiftAt(ins.start.dts, true, ins.id);
-	const auto [sa, ta] = shiftAt(ins.start.pts, false, ins.id);
+	auto [sa, ta] = shiftAt(ins.start.pts, false, ins.id);
+	// Put the filler's audio on the live frame grid: the last real frame
+	// before the insertion point ends exactly where the next one (the first
+	// at/after it) starts, so filler there leaves no gap and no overlap.
+	{
+		const Micros at = ta;
+		auto next = buffer_.firstPts([at](const Packet &p) { return !p.isVideo() && p.pts >= at; });
+		if (next && *next - at < 2 * cfg_.audioFrameDuration)
+			ta = *next;
+	}
 	const Micros baseV = tv - sv - anchorTs_;
 	const Micros baseA = ta - sa - anchorTs_;
 
@@ -745,6 +754,12 @@ EditResult DelayEngine::refill(std::optional<Micros> duration)
 	d = std::min(d, EngineConfig::kMaxDelay - eff);
 	if (d <= 0)
 		return {EditStatus::NothingToDo};
+	// Whole audio frames, so the filler's sound ends exactly where the live
+	// audio resumes.
+	if (sawAudio_) {
+		const Micros f = cfg_.audioFrameDuration;
+		d = (d + f - 1) / f * f;
+	}
 
 	auto inside = [](const KeyPoint &k, const KeyPoint &s, const std::optional<KeyPoint> &e) {
 		return k.pts >= s.pts && (!e || k.pts < e->pts);

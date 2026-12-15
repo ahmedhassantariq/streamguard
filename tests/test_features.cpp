@@ -312,6 +312,21 @@ TEST_CASE("Built-in freeze processor holds an already-aired picture")
 	CHECK_EQ(countOriginal(r, TrackType::Video, 15 * kSecond, 17 * kSecond), 0u);
 	CHECK_EQ(countOriginal(r, TrackType::Video, 14 * kSecond, 14 * kSecond + 1), 61u);
 	CHECK_EQ(continuityErrors(r, TrackType::Video, 34 * kMillisecond), 0);
+	// The intra copies leave the decoder in decode order: their presentation
+	// times must ascend in that order too. (Frozen frames carry the 14 s
+	// keyframe's payload; skip the real 14 s keyframe itself.)
+	Micros prev = sg::kNegInf;
+	int outOfOrder = 0, frozen = 0;
+	for (const Emitted *e : r.track(TrackType::Video)) {
+		if (e->original != 14 * kSecond || e->packet.dts <= 14 * kSecond)
+			continue;
+		++frozen;
+		if (e->packet.pts <= prev)
+			++outOfOrder;
+		prev = e->packet.pts;
+	}
+	CHECK_EQ(frozen, 60);
+	CHECK_EQ(outOfOrder, 0);
 }
 
 // --- Flags ----------------------------------------------------------------------
@@ -465,17 +480,40 @@ TEST_CASE("Refill restores the delay with frozen filler, timelines stay continuo
 		REQUIRE(fill.ok());
 		CHECK_EQ(effAfterCut, 25 * kSecond);
 		const auto s = r.engine.snapshot();
-		CHECK_EQ(s.effectiveDelay, 30 * kSecond);
+		// The refill is rounded up to whole audio frames (235 x 21.333 ms).
+		CHECK_EQ(s.effectiveDelay, 25 * kSecond + 235 * 21'333);
 		CHECK(s.cuts.empty()); // both retired
 		CHECK(s.fillerPackets > 150u + 200u);
-		CHECK_EQ(continuityErrors(r, TrackType::Video, 34 * kMillisecond), 0);
+		CHECK_EQ(continuityErrors(r, TrackType::Video, 2 * 34 * kMillisecond), 0);
+		int crowded = 0; // frames closer than one interval (two in one CFR slot)
+		const auto vv0 = r.track(TrackType::Video);
+		for (std::size_t i = 1; i < vv0.size(); ++i)
+			if (vv0[i]->packet.dts - vv0[i - 1]->packet.dts < 33'000)
+				++crowded;
+		CHECK_EQ(crowded, 0);
+		// The filler sits on the audio frame grid: no gap and no overlap
+		// around it (the cut seam itself may leave less than one frame).
 		CHECK_EQ(continuityErrors(r, TrackType::Audio, 22 * kMillisecond), 0);
+		int offGrid = 0;
+		const auto aa = r.track(TrackType::Audio);
+		for (std::size_t i = 1; i < aa.size(); ++i) {
+			const Micros d = aa[i]->packet.pts - aa[i - 1]->packet.pts;
+			const bool seam = aa[i]->original >= 20 * kSecond && aa[i - 1]->original < 15 * kSecond;
+			if (!seam && (d < 21'000 || d > 21'700))
+				++offGrid;
+		}
+		CHECK_EQ(offGrid, 0);
 		// Filler is the last aired keyframe and silence.
 		CHECK(countMarker(r, TrackType::Audio, kSilentMarker) > 200u);
-		// After both, content airs exactly 30 s after capture again.
-		const Emitted *v = r.track(TrackType::Video).back();
-		CHECK(absd(v->wall - (v->original + (bframes ? 2 * 33'333 : 0)) - 30 * kSecond - 34 * kMillisecond) <=
-		      40 * kMillisecond);
+		// After both, content airs a full delay after capture again
+		// (+34 ms: the first frame's arrival anchors the schedule).
+		// Lag = wall time minus capture (decode) time minus the delay. It
+		// must be what it was before any edit (the schedule's anchor).
+		auto lagOf = [](const Emitted *e, Micros delay) {
+			return e->wall - (e->original - (e->packet.pts - e->packet.dts)) - delay;
+		};
+		const auto vv = r.track(TrackType::Video);
+		CHECK(absd(lagOf(vv.back(), s.effectiveDelay) - lagOf(vv.front(), 30 * kSecond)) <= 2 * kMillisecond);
 	}
 }
 
@@ -489,7 +527,7 @@ TEST_CASE("Refill is undoable until its filler is queued; budget rules hold")
 	r.run(input, 30 * kSecond, {{25 * kSecond, [&] {
 					     nothing = r.engine.refill();
 					     fill = r.engine.refill(3 * kSecond);
-					     CHECK_EQ(r.engine.snapshot().effectiveDelay, 33 * kSecond);
+					     CHECK_EQ(r.engine.snapshot().effectiveDelay, 30 * kSecond + 141 * 21'333);
 					     undo = r.engine.undo();
 				     }}});
 	CHECK(nothing.status == EditStatus::NothingToDo);

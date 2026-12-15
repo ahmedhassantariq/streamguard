@@ -27,6 +27,8 @@ public:
 
 signals:
 	void selectionChanged();
+	// The pointer is over buffered content at input time `t` (for previews).
+	void hovered(qint64 t);
 
 protected:
 	void paintEvent(QPaintEvent *) override;

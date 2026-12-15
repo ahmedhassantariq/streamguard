@@ -37,6 +37,11 @@ constexpr AVRational kMicros{1, 1'000'000};
 
 } // namespace
 
+FfmpegSink::FfmpegSink(std::string name, std::string url, VideoParams v, AudioParams a)
+	: name_(std::move(name)), url_(std::move(url)), video_(std::move(v)), audio_(std::move(a))
+{
+}
+
 FfmpegSink::~FfmpegSink()
 {
 	close();
@@ -47,10 +52,16 @@ int FfmpegSink::interruptCallback(void *opaque)
 	return static_cast<FfmpegSink *>(opaque)->abort_.load() ? 1 : 0;
 }
 
-bool FfmpegSink::open(const std::string &url, const VideoParams &v, const AudioParams &a, std::string &error)
+bool FfmpegSink::open(std::string &error)
 {
 	close();
-	waitingForKeyframe_ = true;
+	if (abort_) {
+		error = "Stopped";
+		return false;
+	}
+	const std::string &url = url_;
+	const VideoParams &v = video_;
+	const AudioParams &a = audio_;
 
 	int r = avformat_alloc_output_context2(&ctx_, nullptr, "flv", url.c_str());
 	if (r < 0 || !ctx_) {
@@ -61,28 +72,29 @@ bool FfmpegSink::open(const std::string &url, const VideoParams &v, const AudioP
 	ctx_->interrupt_callback.callback = &FfmpegSink::interruptCallback;
 	ctx_->interrupt_callback.opaque = this;
 
-	video_ = avformat_new_stream(ctx_, nullptr);
-	audio_ = avformat_new_stream(ctx_, nullptr);
-	if (!video_ || !audio_) {
+	vst_ = avformat_new_stream(ctx_, nullptr);
+	ast_ = avformat_new_stream(ctx_, nullptr);
+	if (!vst_ || !ast_) {
 		error = "Out of memory";
 		close();
 		return false;
 	}
 
-	AVCodecParameters *vp = video_->codecpar;
+	AVCodecParameters *vp = vst_->codecpar;
 	vp->codec_type = AVMEDIA_TYPE_VIDEO;
-	vp->codec_id = AV_CODEC_ID_H264;
+	// HEVC and AV1 go out as enhanced FLV (FFmpeg 6.1+).
+	vp->codec_id = v.codec == "hevc" ? AV_CODEC_ID_HEVC : v.codec == "av1" ? AV_CODEC_ID_AV1 : AV_CODEC_ID_H264;
 	vp->width = v.width;
 	vp->height = v.height;
-	video_->time_base = AVRational{1, 1000};
+	vst_->time_base = AVRational{1, 1000};
 
-	AVCodecParameters *ap = audio_->codecpar;
+	AVCodecParameters *ap = ast_->codecpar;
 	ap->codec_type = AVMEDIA_TYPE_AUDIO;
 	ap->codec_id = AV_CODEC_ID_AAC;
 	ap->sample_rate = a.sampleRate;
 	ap->frame_size = 1024;
 	av_channel_layout_default(&ap->ch_layout, a.channels);
-	audio_->time_base = AVRational{1, 1000};
+	ast_->time_base = AVRational{1, 1000};
 
 	if (!setExtradata(vp, v.extradata) || !setExtradata(ap, a.extradata)) {
 		error = "Out of memory";
@@ -112,13 +124,8 @@ bool FfmpegSink::open(const std::string &url, const VideoParams &v, const AudioP
 
 bool FfmpegSink::write(const Packet &p)
 {
-	if (!ctx_)
+	if (!ctx_ || !p.data)
 		return false;
-	if (waitingForKeyframe_) {
-		if (!(p.isVideo() && p.keyframe))
-			return true;
-		waitingForKeyframe_ = false;
-	}
 
 	AVPacket *pkt = av_packet_alloc();
 	if (!pkt || av_new_packet(pkt, static_cast<int>(p.size())) < 0) {
@@ -128,7 +135,7 @@ bool FfmpegSink::write(const Packet &p)
 	if (p.size())
 		std::memcpy(pkt->data, p.data->data(), p.size());
 
-	AVStream *st = p.isVideo() ? video_ : audio_;
+	AVStream *st = p.isVideo() ? vst_ : ast_;
 	pkt->stream_index = st->index;
 	pkt->pts = av_rescale_q(p.pts, kMicros, st->time_base);
 	pkt->dts = av_rescale_q(p.dts, kMicros, st->time_base);
@@ -153,7 +160,7 @@ void FfmpegSink::close()
 		avio_closep(&ctx_->pb);
 	avformat_free_context(ctx_);
 	ctx_ = nullptr;
-	video_ = audio_ = nullptr;
+	vst_ = ast_ = nullptr;
 	headerWritten_ = false;
 }
 

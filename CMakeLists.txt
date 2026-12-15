@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(STREAMGUARD_BUILD_PLUGIN "Build the OBS plugin (needs libobs, obs-frontend-api, Qt 6, FFmpeg)" ON)
 option(STREAMGUARD_BUILD_TESTS "Build the core unit tests (no external dependencies)" ON)
+option(STREAMGUARD_WITH_WHISPER "Speech recognition with whisper.cpp (downloaded at configure time)" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -53,7 +54,7 @@ if(STREAMGUARD_BUILD_PLUGIN)
   find_package(libobs REQUIRED)
   find_package(obs-frontend-api REQUIRED)
   find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
-  find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil)
+  find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil swresample swscale)
 
   add_library(streamguard MODULE
     src/plugin/plugin-main.cpp
@@ -62,6 +63,12 @@ if(STREAMGUARD_BUILD_PLUGIN)
     src/plugin/streamguard-output.cpp
     src/plugin/ffmpeg-sink.hpp
     src/plugin/ffmpeg-sink.cpp
+    src/plugin/av-tools.hpp
+    src/plugin/av-tools.cpp
+    src/plugin/transcriber.hpp
+    src/plugin/transcriber.cpp
+    src/plugin/settings-dialog.hpp
+    src/plugin/settings-dialog.cpp
     src/plugin/timeline-widget.hpp
     src/plugin/timeline-widget.cpp
     src/plugin/moderation-dock.hpp
@@ -77,7 +84,39 @@ if(STREAMGUARD_BUILD_PLUGIN)
     Qt6::Widgets
     FFmpeg::avformat
     FFmpeg::avcodec
-    FFmpeg::avutil)
+    FFmpeg::avutil
+    FFmpeg::swresample
+    FFmpeg::swscale)
+
+  if(STREAMGUARD_WITH_WHISPER)
+    include(FetchContent)
+    set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(whisper
+      URL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(whisper)
+    target_link_libraries(streamguard PRIVATE whisper)
+    target_compile_definitions(streamguard PRIVATE STREAMGUARD_HAVE_WHISPER)
+  endif()
+
+  # FFmpeg-backed helpers (silent/bleep AAC frames, decoding) get their own
+  # small test program.
+  if(STREAMGUARD_BUILD_TESTS)
+    add_executable(streamguard_av_tests tests/av_tests.cpp src/plugin/av-tools.cpp tests/mini_test.hpp)
+    target_link_libraries(streamguard_av_tests PRIVATE streamguard_core
+      FFmpeg::avcodec FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale)
+    target_include_directories(streamguard_av_tests PRIVATE tests "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME streamguard_av_tests COMMAND streamguard_av_tests)
+
+    # Manual end-to-end check against a real RTMP ingest (see tests/rtmp_e2e_check.py).
+    add_executable(streamguard_rtmp_e2e tests/rtmp_e2e.cpp src/plugin/av-tools.cpp src/plugin/ffmpeg-sink.cpp)
+    target_link_libraries(streamguard_rtmp_e2e PRIVATE streamguard_core
+      FFmpeg::avformat FFmpeg::avcodec FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale)
+    target_include_directories(streamguard_rtmp_e2e PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  endif()
 
   # Layout OBS expects. On Windows, install into the OBS folder or a portable
   # copy: <prefix>/obs-plugins/64bit/streamguard.dll and

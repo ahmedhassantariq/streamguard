@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -17,8 +18,6 @@ namespace sg {
 namespace {
 
 constexpr auto kPollInterval = std::chrono::milliseconds(2);
-constexpr auto kReconnectDelay = std::chrono::seconds(2);
-constexpr auto kReconnectGiveUp = std::chrono::seconds(60);
 
 struct StreamGuardOutput {
 	obs_output_t *output = nullptr;
@@ -27,10 +26,10 @@ struct StreamGuardOutput {
 	std::atomic<bool> encodeError{false};
 	std::mutex waitMu;
 	std::condition_variable waitCv;
-	FfmpegSink sink;
-	std::string url;
-	VideoParams video;
-	AudioParams audio;
+	SteadyClock clock;
+	std::unique_ptr<OutputPump> pump;
+	std::vector<std::string> urls;
+	StreamMedia media;
 
 	bool sleepFor(std::chrono::milliseconds d)
 	{
@@ -48,66 +47,57 @@ Micros toMicros(int64_t v, uint32_t num, uint32_t den)
 	return (scaled / den) * kSecond + ((scaled % den) * kSecond) / den;
 }
 
+std::string redact(const std::string &url)
+{
+	// Never log stream keys: keep scheme://host only.
+	const auto scheme = url.find("://");
+	const auto slash = url.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+	return slash == std::string::npos ? url : url.substr(0, slash) + "/...";
+}
+
 void senderLoop(StreamGuardOutput *s)
 {
+	Controller &ctl = Controller::instance();
 	std::string err;
-	auto &engine = Controller::instance().engine();
-
-	auto connect = [&]() {
-		s->sink.clearAbort();
-		if (s->sink.open(s->url, s->video, s->audio, err))
-			return true;
+	if (!s->pump->start(err)) {
 		blog(LOG_WARNING, "[StreamGuard] %s", err.c_str());
-		return false;
-	};
-
-	if (!connect()) {
 		s->running = false;
+		ctl.setPump(nullptr);
 		obs_output_signal_stop(s->output, OBS_OUTPUT_CONNECT_FAILED);
 		return;
 	}
-	blog(LOG_INFO, "[StreamGuard] connected; broadcasting with a %lld s delay",
-	     static_cast<long long>(engine.config().delay / kSecond));
+	if (!err.empty())
+		blog(LOG_WARNING, "[StreamGuard] not every destination connected: %s", err.c_str());
+	blog(LOG_INFO, "[StreamGuard] connected; broadcasting with a %lld s delay to %zu destination(s)",
+	     static_cast<long long>(ctl.engine().config().delay / kSecond), s->urls.size());
 	obs_output_begin_data_capture(s->output, 0);
 
-	using clock = std::chrono::steady_clock;
-	clock::time_point lostAt{};
-	clock::time_point nextAttempt{};
-
+	bool overflowReported = false;
 	while (s->running) {
 		if (s->encodeError) {
 			s->running = false;
 			obs_output_signal_stop(s->output, OBS_OUTPUT_ENCODE_ERROR);
 			break;
 		}
-
-		// The schedule keeps advancing even while disconnected, so the
-		// delay and the moderation guarantees stay intact: packets due
+		// The schedule keeps advancing even while a destination is down, so
+		// the delay and the moderation guarantees stay intact: packets due
 		// during an outage are discarded, never sent unreviewed or late.
-		for (const Packet &p : engine.poll()) {
-			if (s->sink.isOpen() && !s->sink.write(p)) {
-				blog(LOG_WARNING, "[StreamGuard] send failed, reconnecting");
-				s->sink.close();
-				lostAt = clock::now();
-				nextAttempt = lostAt;
-			}
+		if (s->pump->step() == OutputPump::State::Failed) {
+			s->running = false;
+			obs_output_signal_stop(s->output, OBS_OUTPUT_DISCONNECTED);
+			break;
 		}
-
-		if (!s->sink.isOpen()) {
-			const auto now = clock::now();
-			if (now - lostAt > kReconnectGiveUp) {
+		const EngineSnapshot snap = ctl.engine().snapshot();
+		if (snap.overflowed && !overflowReported) {
+			overflowReported = true;
+			if (ctl.engine().config().overflow == OverflowPolicy::StopOutput) {
+				obs_output_set_last_error(s->output, obs_module_text("StreamGuard.Error.Overflow"));
 				s->running = false;
-				obs_output_signal_stop(s->output, OBS_OUTPUT_DISCONNECTED);
+				obs_output_signal_stop(s->output, OBS_OUTPUT_ERROR);
 				break;
 			}
-			if (now >= nextAttempt) {
-				if (connect())
-					blog(LOG_INFO, "[StreamGuard] reconnected");
-				else
-					nextAttempt = clock::now() + kReconnectDelay;
-			}
+			blog(LOG_WARNING, "[StreamGuard] buffer full: discarding the oldest content");
 		}
-
 		if (!s->sleepFor(std::chrono::duration_cast<std::chrono::milliseconds>(kPollInterval)))
 			break;
 	}
@@ -128,11 +118,15 @@ void *create(obs_data_t *, obs_output_t *output)
 void joinSender(StreamGuardOutput *s)
 {
 	s->running = false;
-	s->sink.abort();
+	if (s->pump)
+		s->pump->abortAll();
 	s->waitCv.notify_all();
 	if (s->sender.joinable())
 		s->sender.join();
-	s->sink.close();
+	Controller::instance().setPump(nullptr);
+	if (s->pump)
+		s->pump->stop();
+	s->pump.reset();
 }
 
 void destroy(void *data)
@@ -158,28 +152,47 @@ bool start(void *data)
 		return false;
 
 	obs_data_t *settings = obs_output_get_settings(s->output);
-	s->url = obs_data_get_string(settings, "url");
+	s->urls.clear();
+	if (const char *u = obs_data_get_string(settings, "url"); u && *u)
+		s->urls.push_back(u);
+	obs_data_array_t *extra = obs_data_get_array(settings, "extra");
+	for (size_t i = 0; extra && i < obs_data_array_count(extra); ++i) {
+		obs_data_t *item = obs_data_array_item(extra, i);
+		if (const char *u = obs_data_get_string(item, "url"); u && *u)
+			s->urls.push_back(u);
+		obs_data_release(item);
+	}
+	obs_data_array_release(extra);
 	obs_data_release(settings);
-	if (s->url.empty()) {
+	if (s->urls.empty()) {
 		obs_output_set_last_error(s->output, "No stream URL configured");
 		return false;
 	}
 
-	uint8_t *extra = nullptr;
+	uint8_t *extraData = nullptr;
 	size_t extraSize = 0;
-	s->video = {};
-	s->video.width = static_cast<int>(obs_encoder_get_width(venc));
-	s->video.height = static_cast<int>(obs_encoder_get_height(venc));
-	if (obs_encoder_get_extra_data(venc, &extra, &extraSize) && extra)
-		s->video.extradata.assign(extra, extra + extraSize);
+	StreamMedia &m = s->media;
+	m = {};
+	const char *codec = obs_encoder_get_codec(venc);
+	m.video.codec = codec ? codec : "h264";
+	m.video.width = static_cast<int>(obs_encoder_get_width(venc));
+	m.video.height = static_cast<int>(obs_encoder_get_height(venc));
+	if (obs_encoder_get_extra_data(venc, &extraData, &extraSize) && extraData)
+		m.video.extradata.assign(extraData, extraData + extraSize);
+	m.audio.sampleRate = static_cast<int>(obs_encoder_get_sample_rate(aenc));
+	m.audio.channels = static_cast<int>(audio_output_get_channels(obs_get_audio()));
+	if (obs_encoder_get_extra_data(aenc, &extraData, &extraSize) && extraData)
+		m.audio.extradata.assign(extraData, extraData + extraSize);
 
-	s->audio = {};
-	s->audio.sampleRate = static_cast<int>(obs_encoder_get_sample_rate(aenc));
-	s->audio.channels = static_cast<int>(audio_output_get_channels(obs_get_audio()));
-	if (obs_encoder_get_extra_data(aenc, &extra, &extraSize) && extra)
-		s->audio.extradata.assign(extra, extra + extraSize);
-
-	Controller::instance().engine().reset();
+	Controller &ctl = Controller::instance();
+	ctl.streamStarting(m);
+	s->pump = std::make_unique<OutputPump>(ctl.engine(), s->clock);
+	for (size_t i = 0; i < s->urls.size(); ++i) {
+		const std::string label = (i == 0 ? std::string("main ") : "extra " + std::to_string(i) + " ") +
+					  redact(s->urls[i]);
+		s->pump->addSink(std::make_unique<FfmpegSink>(label, s->urls[i], m.video, m.audio));
+	}
+	ctl.setPump(s->pump.get());
 	s->encodeError = false;
 	s->running = true;
 	s->sender = std::thread(senderLoop, s);
@@ -193,6 +206,7 @@ void stop(void *data, uint64_t)
 	// which is the safe choice for a moderation tool.
 	obs_output_end_data_capture(s->output);
 	joinSender(s);
+	Controller::instance().streamStopped();
 }
 
 void encodedPacket(void *data, struct encoder_packet *pkt)
@@ -210,12 +224,16 @@ void encodedPacket(void *data, struct encoder_packet *pkt)
 	p.keyframe = pkt->keyframe;
 	p.priority = pkt->priority;
 	p.data = std::make_shared<const std::vector<uint8_t>>(pkt->data, pkt->data + pkt->size);
-	Controller::instance().engine().push(std::move(p));
+	Controller &ctl = Controller::instance();
+	if (!p.isVideo())
+		ctl.onAudioPacket(p); // speech recognition (copies the shared payload)
+	ctl.engine().push(std::move(p));
 }
 
 uint64_t totalBytes(void *data)
 {
-	return static_cast<StreamGuardOutput *>(data)->sink.bytesWritten();
+	auto *s = static_cast<StreamGuardOutput *>(data);
+	return s->pump ? s->pump->bytesWritten() : 0;
 }
 
 } // namespace
@@ -225,7 +243,7 @@ void registerStreamGuardOutput()
 	obs_output_info info = {};
 	info.id = "streamguard_output";
 	info.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED;
-	info.encoded_video_codecs = "h264";
+	info.encoded_video_codecs = "h264;hevc;av1"; // HEVC/AV1 via enhanced FLV
 	info.encoded_audio_codecs = "aac";
 	info.get_name = getName;
 	info.create = create;

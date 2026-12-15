@@ -42,6 +42,8 @@ public:
 	// Copies (with payloads loaded) of the buffered packets for which pred is
 	// true, in buffer order.
 	std::vector<Packet> copyIf(const std::function<bool(const Packet &)> &pred);
+	// Presentation time of the first buffered packet matching pred.
+	std::optional<Micros> firstPts(const std::function<bool(const Packet &)> &pred) const;
 	// Removes the packets for which `remove` is true and inserts `insert`,
 	// keeping schedule-timestamp order. Returns the removed packets (loaded).
 	std::vector<Packet> splice(const std::function<bool(const Packet &)> &remove, std::vector<Packet> insert);
