@@ -151,3 +151,7 @@ See [docs/USER_GUIDE.md](docs/USER_GUIDE.md). In short:
 4. **PANIC** (or its hotkey) removes the last 10 seconds right away.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+## License
+
+StreamGuard is free software, released under the **GNU General Public License, version 2 or (at your option) any later version** — see [LICENSE](LICENSE). OBS plugins link against libobs, which is GPL-2.0-or-later, so the plugin uses the same terms. The speech-recognition build includes [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for every component and its licence.

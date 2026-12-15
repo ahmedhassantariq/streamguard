@@ -34,6 +34,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
+AppPublisherURL=https://github.com/ahmedhassantariq/streamguard
+AppSupportURL=https://github.com/ahmedhassantariq/streamguard/issues
+AppCopyright=Copyright (C) 2026 The StreamGuard authors. GPL-2.0-or-later.
+VersionInfoDescription=StreamGuard for OBS Studio installer
+LicenseFile=..\LICENSE
 
 [Messages]
 SelectDirLabel3=Setup will install StreamGuard into this OBS Studio folder.
