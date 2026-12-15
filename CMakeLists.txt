@@ -100,6 +100,13 @@ if(STREAMGUARD_BUILD_PLUGIN)
     FetchContent_MakeAvailable(whisper)
     target_link_libraries(streamguard PRIVATE whisper)
     target_compile_definitions(streamguard PRIVATE STREAMGUARD_HAVE_WHISPER)
+
+    # Manual check of speech recognition + keyword rules (no OBS needed).
+    add_executable(streamguard_asr_check tests/asr_check.cpp src/plugin/transcriber.cpp src/plugin/av-tools.cpp)
+    target_link_libraries(streamguard_asr_check PRIVATE streamguard_core whisper
+      FFmpeg::avcodec FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale)
+    target_include_directories(streamguard_asr_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(streamguard_asr_check PRIVATE STREAMGUARD_HAVE_WHISPER)
   endif()
 
   # FFmpeg-backed helpers (silent/bleep AAC frames, decoding) get their own

@@ -4,7 +4,9 @@
 
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 
 #ifdef STREAMGUARD_HAVE_WHISPER
 #include <whisper.h>
@@ -14,7 +16,39 @@ namespace sg {
 
 namespace {
 constexpr int kRate = 16000; // whisper's input rate
+
+#ifdef STREAMGUARD_HAVE_WHISPER
+// DTW alignment heads for the standard models, picked from the file name
+// (ggml-base.en.bin, ggml-small-q5_1.bin, ...). DTW gives word timings
+// accurate to a few tens of ms; plain token timestamps can be off by ~1 s,
+// which is too coarse to bleep a word reliably.
+whisper_alignment_heads_preset alignmentPreset(std::string path)
+{
+	for (char &c : path)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	path = path.substr(path.find_last_of("/\\") + 1);
+	const struct {
+		const char *name;
+		whisper_alignment_heads_preset preset;
+	} table[] = {{"large-v3-turbo", WHISPER_AHEADS_LARGE_V3_TURBO},
+		     {"large-v3", WHISPER_AHEADS_LARGE_V3},
+		     {"large-v2", WHISPER_AHEADS_LARGE_V2},
+		     {"large-v1", WHISPER_AHEADS_LARGE_V1},
+		     {"medium.en", WHISPER_AHEADS_MEDIUM_EN},
+		     {"medium", WHISPER_AHEADS_MEDIUM},
+		     {"small.en", WHISPER_AHEADS_SMALL_EN},
+		     {"small", WHISPER_AHEADS_SMALL},
+		     {"base.en", WHISPER_AHEADS_BASE_EN},
+		     {"base", WHISPER_AHEADS_BASE},
+		     {"tiny.en", WHISPER_AHEADS_TINY_EN},
+		     {"tiny", WHISPER_AHEADS_TINY}};
+	for (const auto &t : table)
+		if (path.find(t.name) != std::string::npos)
+			return t.preset;
+	return WHISPER_AHEADS_NONE;
 }
+#endif
+} // namespace
 
 bool Transcriber::available()
 {
@@ -55,6 +89,10 @@ bool Transcriber::start(const TranscriberConfig &cfg, int sampleRate, int channe
 	}
 	whisper_context_params cp = whisper_context_default_params();
 	cp.use_gpu = cfg.useGpu;
+	cp.dtw_aheads_preset = alignmentPreset(cfg.modelPath);
+	cp.dtw_token_timestamps = cp.dtw_aheads_preset != WHISPER_AHEADS_NONE;
+	if (cp.dtw_token_timestamps)
+		cp.flash_attn = false; // DTW doesn't work with flash attention
 	whisper_context *ctx = whisper_init_from_file_with_params(cfg.modelPath.c_str(), cp);
 	if (!ctx) {
 		error = "Could not load the speech model " + cfg.modelPath;
@@ -122,8 +160,8 @@ void Transcriber::run()
 
 	std::vector<float> pcm;
 	Micros pcmStart = 0;
-	std::size_t fresh = 0;
-	Micros emittedUntil = kNegInf;
+	std::deque<std::pair<std::string, Micros>> recent; // words already reported
+	const bool debug = std::getenv("STREAMGUARD_ASR_DEBUG") != nullptr;
 
 	whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
 	wp.n_threads = std::max(1, cfg_.threads);
@@ -150,69 +188,97 @@ void Transcriber::run()
 				// Start, or a discontinuity: begin a new window here.
 				pcm.clear();
 				pcmStart = p.pts;
-				fresh = 0;
 			}
-			const std::size_t before = pcm.size();
 			dec.decode(p, pcm);
-			fresh += pcm.size() - before;
 		}
-		if (pcm.size() < stepSamples || fresh < stepSamples)
-			continue;
-
-		const std::size_t n = std::min(pcm.size(), windowSamples);
-		const std::size_t off = pcm.size() - n;
-		const Micros windowStart = pcmStart + samplesToMicros(off);
-		const Micros windowEnd = pcmStart + samplesToMicros(pcm.size());
-		if (whisper_full(ctx, wp, pcm.data() + off, static_cast<int>(n)) != 0) {
+		// Recognise consecutive windows that overlap by (window - step), so
+		// every stretch of audio is covered, however the audio arrives.
+		// If recognition can't keep up, skip ahead instead of lagging
+		// without bound (and say so): flags must arrive before air time.
+		const std::size_t maxBacklog = windowSamples * 6;
+		if (pcm.size() > maxBacklog) {
+			const std::size_t drop = pcm.size() - windowSamples;
+			pcm.erase(pcm.begin(), pcm.begin() + static_cast<std::ptrdiff_t>(drop));
+			pcmStart += samplesToMicros(drop);
 			std::lock_guard lk(mu_);
-			status_ = "recognition failed";
-			continue;
+			status_ = "falling behind: skipped " + std::to_string(drop / kRate) + " s of audio";
 		}
-		std::vector<Word> words;
-		const whisper_token eot = whisper_token_eot(ctx);
-		for (int s = 0; s < whisper_full_n_segments(ctx); ++s) {
-			for (int t = 0; t < whisper_full_n_tokens(ctx, s); ++t) {
-				const whisper_token_data d = whisper_full_get_token_data(ctx, s, t);
-				if (d.id >= eot)
-					continue;
-				const std::string text = whisper_full_get_token_text(ctx, s, t);
-				const Micros t0 = windowStart + d.t0 * 10 * kMillisecond;
-				const Micros t1 = windowStart + d.t1 * 10 * kMillisecond;
-				const bool newWord = words.empty() || (!text.empty() && text.front() == ' ');
-				if (newWord) {
-					words.push_back(Word{text, t0, std::max(t0, t1), d.p});
-				} else {
-					words.back().text += text;
-					words.back().end = std::max(words.back().end, t1);
-					words.back().confidence = std::min(words.back().confidence, d.p);
+		while (running_ && pcm.size() >= windowSamples) {
+			const std::size_t n = windowSamples;
+			const Micros windowStart = pcmStart;
+			const Micros windowEnd = pcmStart + samplesToMicros(n);
+			if (whisper_full(ctx, wp, pcm.data(), static_cast<int>(n)) != 0) {
+				std::lock_guard lk(mu_);
+				status_ = "recognition failed";
+			} else {
+				std::vector<Word> words;
+				const whisper_token eot = whisper_token_eot(ctx);
+				for (int s = 0; s < whisper_full_n_segments(ctx); ++s) {
+					for (int t = 0; t < whisper_full_n_tokens(ctx, s); ++t) {
+						const whisper_token_data d = whisper_full_get_token_data(ctx, s, t);
+						if (d.id >= eot)
+							continue;
+						const std::string text = whisper_full_get_token_text(ctx, s, t);
+						// DTW time (when available) marks where the token is
+						// spoken; a word runs until the next word starts.
+						const int64_t at = d.t_dtw >= 0 ? d.t_dtw : d.t0;
+						const Micros t0 = windowStart + at * 10 * kMillisecond;
+						const Micros t1 = windowStart + std::max(at, d.t1) * 10 * kMillisecond;
+						const bool newWord = words.empty() || (!text.empty() && text.front() == ' ');
+						if (newWord) {
+							if (!words.empty())
+								words.back().end = std::max(words.back().start, std::min(words.back().end, t0));
+							words.push_back(Word{text, t0, std::max(t0, t1), d.p});
+						} else {
+							words.back().text += text;
+							words.back().end = std::max(words.back().end, t1);
+							words.back().confidence = std::min(words.back().confidence, d.p);
+						}
+					}
 				}
+				// Windows overlap: report each word once, and leave words
+				// touching the end of the window to the next pass (they may
+				// be cut off there).
+				if (debug) {
+					std::fprintf(stderr, "[asr] window %.2f-%.2f s:", windowStart / 1e6, windowEnd / 1e6);
+					for (const Word &w : words)
+						std::fprintf(stderr, " %s@%.2f-%.2f", w.text.c_str(), w.start / 1e6, w.end / 1e6);
+					std::fprintf(stderr, "\n");
+				}
+				// Windows overlap, so most words are heard two or three
+				// times: report a word once, recognising repeats by text and
+				// time. Missing a word is worse than seeing it twice, so
+				// nothing is dropped by time alone. Words touching the end of
+				// the window wait for the next pass (they may be cut off).
+				std::vector<Word> out;
+				for (Word &w : words) {
+					if (w.end > windowEnd - 300 * kMillisecond)
+						continue;
+					while (!w.text.empty() && w.text.front() == ' ')
+						w.text.erase(w.text.begin());
+					const std::string norm = RuleSet::normalise(w.text);
+					if (norm.empty())
+						continue;
+					bool seen = false;
+					for (const auto &[text, at] : recent)
+						seen = seen || (text == norm && std::llabs(at - w.start) < 700 * kMillisecond);
+					if (seen)
+						continue;
+					recent.emplace_back(norm, w.start);
+					if (recent.size() > 32)
+						recent.pop_front();
+					out.push_back(std::move(w));
+				}
+				{
+					std::lock_guard lk(mu_);
+					status_ = "listening (" + std::to_string(out.size()) + " words in the last pass)";
+				}
+				if (!out.empty() && onWords_)
+					onWords_(std::move(out));
 			}
+			pcm.erase(pcm.begin(), pcm.begin() + static_cast<std::ptrdiff_t>(stepSamples));
+			pcmStart += samplesToMicros(stepSamples);
 		}
-		// Windows overlap: report each word once, and leave words touching
-		// the end of the window to the next pass (they may be cut off).
-		std::vector<Word> out;
-		for (Word &w : words) {
-			if (w.start < emittedUntil || w.end > windowEnd - 300 * kMillisecond)
-				continue;
-			while (!w.text.empty() && w.text.front() == ' ')
-				w.text.erase(w.text.begin());
-			if (w.text.empty())
-				continue;
-			emittedUntil = std::max(emittedUntil, w.end);
-			out.push_back(std::move(w));
-		}
-		{
-			std::lock_guard lk(mu_);
-			status_ = "listening (" + std::to_string(out.size()) + " words in the last pass)";
-		}
-		if (!out.empty() && onWords_)
-			onWords_(std::move(out));
-
-		// Keep the overlap for the next pass.
-		const std::size_t keep = std::min(pcm.size(), windowSamples > stepSamples ? windowSamples - stepSamples : 0);
-		pcmStart += samplesToMicros(pcm.size() - keep);
-		pcm.erase(pcm.begin(), pcm.end() - static_cast<std::ptrdiff_t>(keep));
-		fresh = 0;
 	}
 #endif
 }

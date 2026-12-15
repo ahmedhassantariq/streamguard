@@ -60,7 +60,8 @@ Rules live in *Settings → Keywords*. One section per category:
 ```ini
 [profanity]
 action = bleep            ; review | cut | mute | bleep
-pad_ms = 150              ; extra time around each word
+pad_before_ms = 350       ; extra time before each word (default 350)
+pad_after_ms  = 200       ; and after it (default 200)
 words  = darn, heck*, "oh no"
 
 [personal-info]

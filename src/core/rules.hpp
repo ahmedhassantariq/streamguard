@@ -21,8 +21,11 @@ struct Rule {
 	std::string category = "default";
 	FlagAction action = FlagAction::Review;
 	std::optional<GatePolicy> deadline;   // for Review
-	Micros padBefore = 150 * kMillisecond;
-	Micros padAfter = 150 * kMillisecond;
+	// Speech recognisers place word starts late (whisper's DTW timings by
+	// 100-200 ms), so the lead before a word is the larger pad by default:
+	// a bleep must not let the first sound of the word through.
+	Micros padBefore = 350 * kMillisecond;
+	Micros padAfter = 200 * kMillisecond;
 	float minConfidence = 0.0f;
 	// Terms, normalised to lower case. A term is a word, a word ending in
 	// '*' (prefix match), or several words (a phrase).
@@ -36,7 +39,7 @@ struct Rule {
 //   [profanity]
 //   action   = bleep        ; review | cut | mute | bleep
 //   deadline = mute         ; review only: cut | mute | hold | allow
-//   pad_ms   = 150          ; or pad_before_ms / pad_after_ms
+//   pad_before_ms = 350     ; default 350, pad_after_ms default 200 (pad_ms sets both)
 //   min_confidence = 0.4
 //   words    = darn, heck*, "oh no"
 //   regex    = ^fr[i1]ck$
