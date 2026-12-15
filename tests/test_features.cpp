@@ -778,6 +778,76 @@ regex = ^fr[i1]ck$
 	CHECK(bad.find("line 2") != std::string::npos);
 }
 
+TEST_CASE("Sounds-like keys: Roman and Devanagari agree, recognition slips forgiven")
+{
+	using sg::RuleSet;
+	auto same = [](const char *a, const char *b) { return RuleSet::phoneticKey(a) == RuleSet::phoneticKey(b); };
+	CHECK(RuleSet::phoneticKey("kutte") == std::string("KTi"));
+	CHECK(same("kutte", "कुत्ते"));
+	CHECK(same("kutti", "गुटी"));      // k/g, t/T, e/i
+	CHECK(same("bache", "मच्छे"));     // b/m, ch/chh
+	CHECK(same("bacche", "बच्चे"));
+	CHECK(same("madarchod", "मादरचोद"));
+	CHECK(same("behenchod", "भेनचोद"));
+	CHECK(same("chutiya", "चूतिया"));
+	CHECK(same("kaminey", "कमीने"));
+	CHECK(same("bhosdike", "भोसड़ीके"));
+	// ... but different words stay different.
+	CHECK(!same("gandu", "ganda"));   // dirty
+	CHECK(!same("harami", "राम"));
+	CHECK(!same("chutiya", "छोटा"));  // small
+	// Punctuation that sticks to Devanagari words is ignored.
+	CHECK(RuleSet::normalise("बच्चे।") == RuleSet::normalise("बच्चे"));
+}
+
+TEST_CASE("Sounds-like rules catch misheard and merged words; exact rules don't")
+{
+	auto w = [](const char *t, double s) {
+		return sg::Word{t, static_cast<Micros>(s * 1e6), static_cast<Micros>((s + 0.3) * 1e6), 0.5f};
+	};
+	const auto fuzzy = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = \"kutti ke bache\", chutiy*\n");
+	const auto exact = sg::RuleSet::parse("[hi]\naction = bleep\nwords = \"kutti ke bache\"\n");
+	// What the small model actually wrote for "kutti ke bache" in a test.
+	const std::vector<sg::Word> heard{w("और", 1.0), w("गुटी", 1.3), w("के", 1.6), w("मच्छे", 1.9), w("यें", 2.2)};
+	auto f = fuzzy.match(heard);
+	REQUIRE(f.size() == 1u);
+	CHECK(f[0].label == std::string("गुटी के मच्छे"));
+	CHECK(exact.match(heard).empty());
+	// Merged by the recogniser.
+	CHECK_EQ(fuzzy.match({w("कुत्तीके", 1.0), w("बच्चे", 1.4)}).size(), 1u);
+	// Prefix: chutiy* catches chutiye / चूतिया, not छोटा.
+	CHECK_EQ(fuzzy.match({w("चूतिया", 1.0)}).size(), 1u);
+	CHECK_EQ(fuzzy.match({w("chutiye", 1.0)}).size(), 1u);
+	CHECK(fuzzy.match({w("छोटा", 1.0), w("बच्चा", 1.3)}).empty());
+	// Ordinary speech doesn't trigger it.
+	CHECK(fuzzy.match({w("गंदे", 1.0), w("के", 1.3), w("बच्चे", 1.6)}).empty());
+	CHECK(fuzzy.match({w("कुत्ता", 1.0), w("भौंकता", 1.3), w("है", 1.6)}).empty());
+	// A single-word rule never spans two words: "kamina" vs "काम ना" (don't work).
+	const auto single = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = kamina\n");
+	CHECK(single.match({w("काम", 1.0), w("ना", 1.3), w("करो", 1.6)}).empty());
+	CHECK_EQ(single.match({w("कमीना", 1.0)}).size(), 1u);
+}
+
+TEST_CASE("Live matching: phrases split across recognition passes are caught once")
+{
+	auto w = [](const char *t, double s, double e) {
+		return sg::Word{t, static_cast<Micros>(s * 1e6), static_cast<Micros>(e * 1e6), 0.5f};
+	};
+	const auto rules = sg::RuleSet::parse("[hi]\naction = bleep\nmatch = sounds-like\nwords = \"kutti ke bache\"\n");
+	sg::LiveMatcher m;
+	// What two overlapping passes actually reported at 28 s in a test: the
+	// first ends mid-phrase; the second re-hears the first word differently
+	// and drops the repeated "के" (already reported).
+	CHECK(m.push(rules, {w("गडियान्सा", 25.78, 27.48), w("कुटी", 27.80, 28.08), w("के", 28.22, 28.26)}).empty());
+	auto f = m.push(rules, {w("गुटी", 27.80, 28.08), w("मिच्छे", 28.38, 28.98)});
+	REQUIRE(f.size() == 1u);
+	CHECK(f[0].label == std::string("गुटी के मिच्छे"));
+	// The next pass hears it again: not reported twice.
+	CHECK(m.push(rules, {w("गुटी", 27.81, 28.08), w("के", 28.20, 28.26), w("मिच्छे", 28.38, 28.98)}).empty());
+	// A new occurrence later is.
+	CHECK_EQ(m.push(rules, {w("कुटी", 39.0, 39.3), w("के", 39.4, 39.5), w("मिच्छे", 39.6, 40.0)}).size(), 1u);
+}
+
 TEST_CASE("Keyword rules drive the engine end to end")
 {
 	StreamSpec spec;

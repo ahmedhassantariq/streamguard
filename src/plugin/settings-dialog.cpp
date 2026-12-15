@@ -50,6 +50,14 @@ const char *kRulesTemplate = R"(# One section per category. Matching words are f
 # pad_ms = 150
 # words = darn, heck*, "oh no"
 #
+# Other languages: write words as you would type them. With
+# "match = sounds-like" a Roman spelling also matches Devanagari and the
+# usual mishearings (k/g, t/d, b/m, ch/chh, e/i, u/o):
+# [hindi]
+# action = bleep
+# match = sounds-like
+# words = "kutte ke bacche", madarchod, chutiy*
+#
 # [personal-info]
 # action = review
 # deadline = cut

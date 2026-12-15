@@ -85,6 +85,14 @@ regex    = ^\d{3}-?\d{4}$
 - `words`: comma separated. `heck*` matches any word starting with "heck".
   Quoted text is a phrase.
 - `regex`: matched against each single word (lower case, punctuation removed).
+- `match = sounds-like`: compare by sound instead of spelling. Speech
+  recognition often mishears or misspells a word, especially outside English
+  ("कुत्ते के बच्चे" came out as "गुटी के मच्छे" in a test). With this
+  setting, a rule written in Roman letters ("kutte ke bacche") also matches
+  the Devanagari spelling and the usual slips (k/g, t/d, b/m, ch/chh, e/i,
+  u/o). Short words (under three sounds) still need their exact spelling.
+- The dock's **Heard:** line shows the recogniser's latest words. Use it to
+  see how it spells things in your language, and write rules to match.
 - `action = review` holds the content and lists it under *Flags awaiting a
   decision*, with a countdown to when it would air. Answer with **Allow**,
   **Cut**, **Mute** or **Bleep**, or use the hotkeys "cut all pending flags" /
@@ -102,7 +110,8 @@ languages. To use it:
 
 1. In *Settings → Keywords*, enable *Speech recognition*.
 2. Pick your **Language**, or *Auto-detect*.
-3. Pick a **Whisper model** and click **Download**. Models come straight
+3. Pick a **Whisper model** and click **Download**. For languages other
+   than English use `small` or larger: `base` mishears them too often. Models come straight
    from the whisper.cpp project and are checked before use. Models marked
    *English only* understand only English; for any other language pick one
    marked *All languages*. `base` is a good start, and `small` is more

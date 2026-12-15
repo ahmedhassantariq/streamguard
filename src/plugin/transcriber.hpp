@@ -20,7 +20,7 @@ struct TranscriberConfig {
 	std::string language = "en";
 	int threads = 4;
 	Micros window = 5 * kSecond; // audio per recognition pass
-	Micros step = 2 * kSecond;   // new audio between passes
+	Micros step = 3 * kSecond;   // new audio between passes (each pass must finish within it)
 	bool useGpu = true;
 };
 

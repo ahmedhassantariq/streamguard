@@ -486,8 +486,21 @@ void Controller::streamStarting(const StreamMedia &m)
 		tc.modelPath = s.asrModelPath;
 		tc.language = s.asrLanguage;
 		tc.threads = s.asrThreads;
+		{
+			std::lock_guard lk(statusMu_);
+			heard_.clear();
+		}
+		matcher_.clear();
 		auto onWords = [this](std::vector<Word> words) {
-			for (const Flag &f : rules().match(words)) {
+			{
+				std::lock_guard lk(statusMu_);
+				for (const Word &w : words) {
+					heard_.push_back(w.text);
+					if (heard_.size() > 16)
+						heard_.pop_front();
+				}
+			}
+			for (const Flag &f : matcher_.push(rules(), words)) {
 				const EditResult r = engine_.raiseFlag(f);
 				blog(LOG_INFO, "[StreamGuard] %s flagged '%s': %s", f.source.c_str(), f.label.c_str(),
 				     toString(r.status));
@@ -560,6 +573,15 @@ std::string Controller::asrStatus() const
 	if (!Transcriber::available())
 		return obs_module_text("StreamGuard.Asr.Unavailable");
 	return transcriber_.running() ? transcriber_.status() : obs_module_text("StreamGuard.Asr.Off");
+}
+
+std::string Controller::lastHeard() const
+{
+	std::lock_guard lk(statusMu_);
+	std::string s;
+	for (const std::string &w : heard_)
+		s += (s.empty() ? "" : " ") + w;
+	return s;
 }
 
 StreamMedia Controller::media() const

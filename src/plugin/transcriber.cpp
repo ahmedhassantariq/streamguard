@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -216,6 +217,16 @@ void Transcriber::run()
 	wp.print_special = false;
 	wp.print_timestamps = false;
 	wp.suppress_blank = true;
+	// Whisper encodes 30 s of audio per pass unless told otherwise; our
+	// windows are 5 s, so limit the encoder to them (50 frames per second,
+	// plus a little room). Several times faster, which decides whether the
+	// larger, more accurate models keep up live.
+	wp.audio_ctx = std::min(1500, static_cast<int>(cfg_.window * 50 / kSecond) + 64);
+	// Live use needs a predictable pass time: no re-decoding at higher
+	// temperatures when unsure (it can take 10x longer and tends to loop),
+	// and no more tokens than 5 s of speech can hold.
+	wp.temperature_inc = 0.0f;
+	wp.max_tokens = 64;
 
 	while (running_) {
 		std::deque<Packet> batch;
@@ -249,7 +260,11 @@ void Transcriber::run()
 			const std::size_t n = windowSamples;
 			const Micros windowStart = pcmStart;
 			const Micros windowEnd = pcmStart + samplesToMicros(n);
-			if (whisper_full(ctx, wp, pcm.data(), static_cast<int>(n)) != 0) {
+			const auto passStart = std::chrono::steady_clock::now();
+			const int rc = whisper_full(ctx, wp, pcm.data(), static_cast<int>(n));
+			const double passSecs =
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - passStart).count();
+			if (rc != 0) {
 				std::lock_guard lk(mu_);
 				status_ = "recognition failed";
 			} else {
@@ -282,7 +297,8 @@ void Transcriber::run()
 				// touching the end of the window to the next pass (they may
 				// be cut off there).
 				if (debug) {
-					std::fprintf(stderr, "[asr] window %.2f-%.2f s:", windowStart / 1e6, windowEnd / 1e6);
+					std::fprintf(stderr, "[asr] window %.2f-%.2f s (%.2f s to recognise):", windowStart / 1e6,
+						     windowEnd / 1e6, passSecs);
 					for (const Word &w : words)
 						std::fprintf(stderr, " %s@%.2f-%.2f", w.text.c_str(), w.start / 1e6, w.end / 1e6);
 					std::fprintf(stderr, "\n");

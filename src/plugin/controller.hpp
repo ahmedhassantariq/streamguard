@@ -10,6 +10,7 @@
 #include <obs.h>
 
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -97,6 +98,7 @@ public:
 	void setPump(OutputPump *pump);            // for status; null when stopped
 	std::vector<SinkStatus> destinations() const;
 	std::string asrStatus() const;
+	std::string lastHeard() const; // the recogniser's latest words
 	StreamMedia media() const;
 	// Why the last stream stopped, if it stopped on its own ("" otherwise).
 	std::string stopReason() const;
@@ -130,6 +132,8 @@ private:
 	OutputPump *pump_ = nullptr;
 	StreamMedia media_;
 	std::string stopReason_;
+	std::deque<std::string> heard_;
+	LiveMatcher matcher_; // used from the recogniser's thread only
 
 	std::vector<obs_hotkey_id> hotkeys_;
 };

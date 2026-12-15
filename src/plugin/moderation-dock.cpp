@@ -251,6 +251,9 @@ void ModerationDock::refresh()
 		const std::string asr = c.asrStatus();
 		if (!asr.empty()) {
 			lines << T("StreamGuard.Asr.Label") + ": " + QString::fromStdString(asr);
+			const std::string heard = c.lastHeard();
+			if (!heard.empty())
+				lines << T("StreamGuard.Asr.Heard") + ": <i>" + QString::fromStdString(heard).toHtmlEscaped() + "</i>";
 			// Words are recognised ~5-7 s after they're spoken.
 			if (s.delay < 10 * kSecond)
 				lines << "<b style='color:#ffc000'>" + T("StreamGuard.Asr.DelayTooShort") + "</b>";
