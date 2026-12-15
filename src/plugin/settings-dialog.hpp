@@ -1,6 +1,7 @@
 #pragma once
 
 #include "controller.hpp"
+#include "model-downloader.hpp"
 
 #include <QDialog>
 
@@ -9,6 +10,9 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QTimer;
 class QSpinBox;
 
 namespace sg {
@@ -24,6 +28,11 @@ public:
 private slots:
 	void accept() override;
 	void browseModel();
+	void reject() override;
+	void modelPicked();
+	void updateModelStatus();
+	void downloadModel();
+	void pollDownload();
 	void browseSpill();
 	void checkRules();
 
@@ -48,7 +57,16 @@ private:
 	QLabel *rulesStatus_ = nullptr;
 	QCheckBox *asrEnabled_ = nullptr;
 	QLineEdit *asrModel_ = nullptr;
-	QLineEdit *asrLanguage_ = nullptr;
+	QComboBox *asrModelPick_ = nullptr;
+	QComboBox *asrLanguage_ = nullptr;
+	QPushButton *downloadButton_ = nullptr;
+	QProgressBar *downloadProgress_ = nullptr;
+	QLabel *modelStatus_ = nullptr;
+	QTimer *downloadTimer_ = nullptr;
+	ModelDownloader downloader_;
+
+	static std::string modelsDir();
+	void refreshModelList();
 	QSpinBox *asrThreads_ = nullptr;
 };
 

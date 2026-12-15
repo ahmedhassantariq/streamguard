@@ -97,14 +97,18 @@ regex    = ^\d{3}-?\d{4}$
 ### Speech recognition
 
 Builds with speech recognition transcribe your audio on your own machine
-(whisper.cpp) and apply the rules to the words. To use it:
+(whisper.cpp) and apply the rules to the words. It understands about 100
+languages. To use it:
 
-1. Download a model, for example `ggml-base.en.bin` (English, fast) or
-   `ggml-small.bin` (multilingual, more accurate), from the whisper.cpp
-   project.
-2. In *Settings → Keywords*, enable *Speech recognition*, pick the model, and
-   set the language.
-3. The dock shows the recogniser's status under the buttons.
+1. In *Settings → Keywords*, enable *Speech recognition*.
+2. Pick your **Language**, or *Auto-detect*.
+3. Pick a **Whisper model** and click **Download**. Models come straight
+   from the whisper.cpp project and are checked before use. Models marked
+   *English only* understand only English; for any other language pick one
+   marked *All languages*. `base` is a good start, and `small` is more
+   accurate if your CPU keeps up. You can also pick a model file of your own.
+4. Add rules with words in your language. Rules match whole words.
+5. The dock shows the recogniser's status under the buttons.
 
 Recognition runs in 5-second windows every 2 seconds. Use a delay of at
 least 10 s, so flags arrive well before the content airs.

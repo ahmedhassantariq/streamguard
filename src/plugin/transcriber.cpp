@@ -72,6 +72,17 @@ void Transcriber::setLogger(std::function<void(const char *)> log)
 #endif
 }
 
+std::vector<std::pair<std::string, std::string>> Transcriber::languages()
+{
+	std::vector<std::pair<std::string, std::string>> out;
+#ifdef STREAMGUARD_HAVE_WHISPER
+	for (int i = 0; i <= whisper_lang_max_id(); ++i)
+		if (const char *code = whisper_lang_str(i))
+			out.emplace_back(code, whisper_lang_str_full(i) ? whisper_lang_str_full(i) : code);
+#endif
+	return out;
+}
+
 bool Transcriber::available()
 {
 #ifdef STREAMGUARD_HAVE_WHISPER
@@ -186,6 +197,13 @@ void Transcriber::run()
 	Micros pcmStart = 0;
 	std::deque<std::pair<std::string, Micros>> recent; // words already reported
 	const bool debug = std::getenv("STREAMGUARD_ASR_DEBUG") != nullptr;
+	// Smaller models place words later. Measured against known word times
+	// (tests/asr_check.cpp): tiny ~450 ms late, base and up ~200 ms (which
+	// the rules' default 350 ms lead covers). Move tiny's words earlier.
+	std::string modelName = cfg_.modelPath.substr(cfg_.modelPath.find_last_of("/\\") + 1);
+	for (char &c : modelName)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	const Micros lead = modelName.find("tiny") != std::string::npos ? 300 * kMillisecond : 0;
 
 	whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
 	wp.n_threads = std::max(1, cfg_.threads);
@@ -278,6 +296,7 @@ void Transcriber::run()
 				for (Word &w : words) {
 					if (w.end > windowEnd - 300 * kMillisecond)
 						continue;
+					w.start = std::max(windowStart, w.start - lead);
 					while (!w.text.empty() && w.text.front() == ' ')
 						w.text.erase(w.text.begin());
 					const std::string norm = RuleSet::normalise(w.text);

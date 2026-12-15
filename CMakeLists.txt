@@ -55,6 +55,7 @@ if(STREAMGUARD_BUILD_PLUGIN)
   find_package(obs-frontend-api REQUIRED)
   find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
   find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil swresample swscale)
+  find_package(CURL REQUIRED) # OBS ships libcurl; used to download speech models
 
   add_library(streamguard MODULE
     src/plugin/plugin-main.cpp
@@ -69,6 +70,8 @@ if(STREAMGUARD_BUILD_PLUGIN)
     src/plugin/transcriber.cpp
     src/plugin/settings-dialog.hpp
     src/plugin/settings-dialog.cpp
+    src/plugin/model-downloader.hpp
+    src/plugin/model-downloader.cpp
     src/plugin/timeline-widget.hpp
     src/plugin/timeline-widget.cpp
     src/plugin/moderation-dock.hpp
@@ -86,7 +89,8 @@ if(STREAMGUARD_BUILD_PLUGIN)
     FFmpeg::avcodec
     FFmpeg::avutil
     FFmpeg::swresample
-    FFmpeg::swscale)
+    FFmpeg::swscale
+    CURL::libcurl)
 
   if(STREAMGUARD_WITH_WHISPER)
     include(FetchContent)
@@ -117,6 +121,11 @@ if(STREAMGUARD_BUILD_PLUGIN)
       FFmpeg::avcodec FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale)
     target_include_directories(streamguard_av_tests PRIVATE tests "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME streamguard_av_tests COMMAND streamguard_av_tests)
+
+    # Manual check of the speech-model downloader against the real server.
+    add_executable(streamguard_model_fetch tests/model_fetch.cpp src/plugin/model-downloader.cpp)
+    target_link_libraries(streamguard_model_fetch PRIVATE Qt6::Core CURL::libcurl)
+    target_include_directories(streamguard_model_fetch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
     # Manual end-to-end check against a real RTMP ingest (see tests/rtmp_e2e_check.py).
     add_executable(streamguard_rtmp_e2e tests/rtmp_e2e.cpp src/plugin/av-tools.cpp src/plugin/ffmpeg-sink.cpp)

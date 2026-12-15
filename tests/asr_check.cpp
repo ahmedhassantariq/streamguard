@@ -25,9 +25,10 @@ using namespace sg;
 int main(int argc, char **argv)
 {
 	if (argc < 4) {
-		std::fprintf(stderr, "usage: %s audio.f32le model.bin rules.ini\n", argv[0]);
+		std::fprintf(stderr, "usage: %s audio.f32le model.bin rules.ini [language|auto]\n", argv[0]);
 		return 2;
 	}
+	std::printf("recogniser knows %zu languages\n", Transcriber::languages().size());
 	std::ifstream in(argv[1], std::ios::binary);
 	std::vector<char> raw((std::istreambuf_iterator<char>(in)), {});
 	std::vector<float> pcm(raw.size() / sizeof(float));
@@ -89,6 +90,8 @@ int main(int argc, char **argv)
 	Transcriber t;
 	TranscriberConfig tc;
 	tc.modelPath = argv[2];
+	if (argc > 4)
+		tc.language = argv[4];
 	tc.threads = 4;
 	const auto t0 = std::chrono::steady_clock::now();
 	if (!t.start(tc, 48000, 2, asc, [&](std::vector<Word> words) {

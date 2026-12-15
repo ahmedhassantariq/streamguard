@@ -35,6 +35,8 @@ public:
 
 	// True if this build includes whisper.cpp.
 	static bool available();
+	// Languages the recogniser knows: (code, English name), e.g. ("de", "german").
+	static std::vector<std::pair<std::string, std::string>> languages();
 	// Where whisper's own warnings and errors go (default: stderr).
 	static void setLogger(std::function<void(const char *)> log);
 
