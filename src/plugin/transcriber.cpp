@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef STREAMGUARD_HAVE_WHISPER
 #include <whisper.h>
