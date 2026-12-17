@@ -7,10 +7,9 @@ it. Keyword rules (optionally fed by on-device speech recognition) can flag
 content for you; anything flagged is held until you decide, or until a policy
 you chose applies. Audio and video stay in sync, and the stream doesn't stall.
 
-[![Watch the 25-second StreamGuard demo](docs/media/demo-preview.jpg)](docs/media/streamguard-demo.mp4)
+![StreamGuard demo: the delay buffer, automatic bleeping in about 100 languages, one-click cuts and automatic delay refill](docs/media/streamguard-demo.gif)
 
-*25-second demo (with sound): the delay buffer, automatic bleeping in about 100
-languages, one-click cuts and automatic delay refill.*
+*Want the voiceover? [Watch the video with sound](docs/media/streamguard-demo.mp4).*
 
 **Status: v0.3.** Download it from [Releases](../../releases/latest). See [docs/ROADMAP.md](docs/ROADMAP.md) for what is done and
 what is still open.
